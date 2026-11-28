@@ -19,8 +19,7 @@ export function InstrumentPanel({
   signals: Signal[];
   resetEpoch: number;
 }) {
-   const check = useMemo(() => latestCheckFor(signals, symbol), [signals, symbol]);
-  const event = useMemo(() => latestEventFor(signals, symbol), [signals, symbol]);
+  const check = useMemo(() => latestCheckFor(signals, symbol), [signals, symbol]);
 
   return (
     <Paper p="xs" withBorder style={{ background: COLORS.background, borderColor: COLORS.grid }}>
