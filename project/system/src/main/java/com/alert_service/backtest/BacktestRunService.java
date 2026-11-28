@@ -4,6 +4,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -28,14 +29,17 @@ import com.alert_service.rule.BasicRuleFactory;
 import com.alert_service.rule.RuleKey;
 import com.alert_service.rule.RuleResult;
 import com.alert_service.signal.Signal;
+import com.alert_service.timegrid.TimeGrid;
 
 /**
- * Runs backtests. A run walks the requested days one after the other on its own thread: it fetches a day from the
- * {@link BacktestAdapter}, publishes the bars through the same rules code as live, and records one {@link DayResult}
- * plus the day's signals. The next day is fetched while the current one is processed, and never further ahead, so
- * memory holds two days at most and the history service is never ahead of the rules.
+ * Runs backtests. A run asks the {@link BacktestAdapter} for what the provider has and processes it day by day, one
+ * trading day at a time, on its own thread: {@link DayAligner} releases a day when every instrument delivered its
+ * bars of it, the bars go through the same rule code as live, and one {@link DayResult} plus the day's signals are
+ * recorded. The next day is fetched while the current one is processed and never further ahead.
  * <p>
- * A day that fails (no data, bad data, a rule error) is marked FAILED and the run goes on with the next one.
+ * The run has no time range and no day list: days appear as the provider sends them, dated from the bars. A day
+ * whose rules fail is marked FAILED and the run goes on; a page that cannot be fetched ends the run (FAILED), since
+ * without that page the chain of its instrument has no next token.
  */
 @Service
 public class BacktestRunService implements AutoCloseable {
@@ -52,20 +56,20 @@ public class BacktestRunService implements AutoCloseable {
 	private final BacktestAdapter adapter;
 	private final BacktestResultStore store;
 	private final BacktestPublisher publisher;
-	private final BacktestProperties properties;
+	private final TimeGrid grid;
 	private final Map<String, Run> active = new ConcurrentHashMap<>();
 	private final ExecutorService fetches = Executors.newVirtualThreadPerTaskExecutor();
 
 	public BacktestRunService(List<BasicRuleFactory> basicRules, List<AggregateRuleFactory> aggregateRules,
 			List<MarketDataDecoder<?>> decoders, BacktestAdapter adapter, BacktestResultStore store,
-			BacktestPublisher publisher, BacktestProperties properties) {
+			BacktestPublisher publisher, TimeGrid grid) {
 		this.basicRules = basicRules;
 		this.aggregateRules = aggregateRules;
 		this.decoders = decoders;
 		this.adapter = adapter;
 		this.store = store;
 		this.publisher = publisher;
-		this.properties = properties;
+		this.grid = grid;
 	}
 
 	public boolean available() {
@@ -76,20 +80,20 @@ public class BacktestRunService implements AutoCloseable {
 	public List<RuleInfo> rules() {
 		return aggregateRules.stream()
 			.map(f -> new RuleInfo(f.descriptor().type(), f.descriptor().minSymbols()))
-			.sorted(java.util.Comparator.comparing(RuleInfo::type))
+			.sorted(Comparator.comparing(RuleInfo::type))
 			.toList();
 	}
 
 	/**
 	 * Validates the request, creates the run and starts it in the background.
 	 *
-	 * @return the run with every day still PENDING
+	 * @return the run, with no days yet
 	 * @throws IllegalArgumentException for an invalid request
-	 * @throws IllegalStateException    if no history service is configured
+	 * @throws IllegalStateException    if no history provider is configured
 	 */
 	public BacktestRun start(BacktestConfig config) {
 		if (!adapter.available()) {
-			throw new IllegalStateException("No history service configured (alert.backtest.endpoint)");
+			throw new IllegalStateException("No history provider configured (alert.backtest.endpoint)");
 		}
 		Run run = prepare(config);
 		store.create(run.initial);
@@ -99,17 +103,7 @@ public class BacktestRunService implements AutoCloseable {
 	}
 
 	private Run prepare(BacktestConfig config) {
-		if (config == null || config.from() == null || config.to() == null) {
-			throw new IllegalArgumentException("from and to are required");
-		}
-		if (config.to().isBefore(config.from())) {
-			throw new IllegalArgumentException("to is before from");
-		}
-		long dayCount = config.from().datesUntil(config.to().plusDays(1)).count();
-		if (dayCount > properties.maxDays()) {
-			throw new IllegalArgumentException("At most " + properties.maxDays() + " days per run, got " + dayCount);
-		}
-		if (config.symbols() == null || config.symbols().isEmpty()) {
+		if (config == null || config.symbols() == null || config.symbols().isEmpty()) {
 			throw new IllegalArgumentException("At least one symbol is required");
 		}
 		if (config.rules() == null || config.rules().isEmpty()) {
@@ -119,8 +113,7 @@ public class BacktestRunService implements AutoCloseable {
 		List<String> rules = List.copyOf(new LinkedHashSet<>(config.rules()));
 
 		BacktestContext context = new BacktestContext(basicRules, aggregateRules, decoders);
-		Run run = new Run(UUID.randomUUID().toString(), new BacktestConfig(config.from(), config.to(), symbols, rules),
-				context);
+		Run run = new Run(UUID.randomUUID().toString(), new BacktestConfig(symbols, rules), context);
 		try {
 			for (String type : rules) {
 				RuleKey key = context.registry().keyFor(type, symbols);
@@ -160,42 +153,35 @@ public class BacktestRunService implements AutoCloseable {
 		RunStatus status = RunStatus.DONE;
 		String error = null;
 		try (BacktestContext context = run.context) {
-			List<LocalDate> days = run.initial.days().stream().map(DayResult::day).toList();
-			CompletableFuture<DayBatch> next = fetch(days.get(0), run);
-			for (int i = 0; i < days.size(); i++) {
-				LocalDate day = days.get(i);
-				CompletableFuture<DayBatch> current = next;
+			DayAligner aligner = new DayAligner(adapter, grid, run.initial.config().symbols(), fetches);
+			CompletableFuture<Optional<DayBatch>> next = fetchNext(aligner);
+			while (true) {
 				if (run.cancelled.get()) {
-					current.cancel(true);
+					next.cancel(true);
 					status = RunStatus.CANCELLED;
-					skipRemaining(run, days.subList(i, days.size()));
 					break;
 				}
-				DayBatch batch;
-				try {
-					batch = current.get();
-				}
-				catch (ExecutionException ex) {
-					Throwable cause = ex.getCause() == null ? ex : ex.getCause();
-					log.warn("Backtest {} day {} failed to load: {}", run.id, day, cause.getMessage());
-					record(run, DayResult.failed(day, cause.getMessage()), List.of());
-					next = i + 1 < days.size() ? fetch(days.get(i + 1), run) : null;
-					continue;
-				}
-				catch (CancellationException ex) {
-					status = RunStatus.CANCELLED;
-					skipRemaining(run, days.subList(i, days.size()));
+				Optional<DayBatch> batch = next.get();
+				if (batch.isEmpty()) {
 					break;
 				}
-				next = i + 1 < days.size() ? fetch(days.get(i + 1), run) : null;
-				processDay(run, batch);
-			}
-			if (run.cancelled.get() && status == RunStatus.DONE) {
-				status = RunStatus.CANCELLED;
+				next = fetchNext(aligner);
+				processDay(run, batch.get());
+				if (run.cancelled.get()) {
+					status = RunStatus.CANCELLED;
+				}
 			}
 		}
-		catch (InterruptedException ex) {
-			Thread.currentThread().interrupt();
+		catch (ExecutionException ex) {
+			Throwable cause = ex.getCause() == null ? ex : ex.getCause();
+			log.warn("Backtest {} stopped: {}", run.id, cause.getMessage());
+			status = RunStatus.FAILED;
+			error = cause.getMessage();
+		}
+		catch (CancellationException | InterruptedException ex) {
+			if (ex instanceof InterruptedException) {
+				Thread.currentThread().interrupt();
+			}
 			status = RunStatus.CANCELLED;
 		}
 		catch (RuntimeException ex) {
@@ -210,20 +196,17 @@ public class BacktestRunService implements AutoCloseable {
 		}
 	}
 
-	private CompletableFuture<DayBatch> fetch(LocalDate day, Run run) {
-		return CompletableFuture.supplyAsync(() -> adapter.fetchDay(day, run.initial.config().symbols()), fetches);
+	private CompletableFuture<Optional<DayBatch>> fetchNext(DayAligner aligner) {
+		return CompletableFuture.supplyAsync(aligner::next, fetches);
 	}
 
 	private void processDay(Run run, DayBatch batch) {
 		LocalDate day = batch.day();
-		if (batch.isEmpty()) {
-			record(run, new DayResult(day, DayStatus.NO_DATA, Map.of(), 0, 0, Map.of(), null, 0, null), List.of());
-			return;
-		}
 		Map<String, Integer> bars = new LinkedHashMap<>();
 		batch.bars().entrySet().stream().sorted(Map.Entry.comparingByKey())
 			.forEach(e -> bars.put(e.getKey(), e.getValue().size()));
-		emit(new BacktestEvent(run.id, null, null, new DayResult(day, DayStatus.RUNNING, bars, 0, 0, Map.of(), null, 0, null)));
+		List<String> missing = batch.missing();
+		emit(new BacktestEvent(run.id, null, null, DayResult.running(day, bars, missing)));
 
 		run.startDay();
 		long started = System.nanoTime();
@@ -232,17 +215,13 @@ public class BacktestRunService implements AutoCloseable {
 		}
 		catch (RuntimeException ex) {
 			log.warn("Backtest {} day {} failed: {}", run.id, day, ex.getMessage());
-			record(run, DayResult.failed(day, ex.getMessage()), run.daySignals);
+			record(run, DayResult.failed(day, bars, missing, ex.getMessage()), run.daySignals);
 			return;
 		}
 		long millis = Duration.ofNanos(System.nanoTime() - started).toMillis();
-		DayStatus status = run.cancelled.get() ? DayStatus.SKIPPED : DayStatus.DONE;
+		DayStatus status = run.cancelled.get() ? DayStatus.CANCELLED : DayStatus.DONE;
 		record(run, new DayResult(day, status, bars, run.daySignals.size(), run.dayReports,
-				Map.copyOf(run.dayByRule), run.dayFirst, millis, null), run.daySignals);
-	}
-
-	private void skipRemaining(Run run, List<LocalDate> days) {
-		days.forEach(d -> record(run, DayResult.pending(d).withStatus(DayStatus.SKIPPED), List.of()));
+				Map.copyOf(run.dayByRule), run.dayFirst, millis, missing, null), run.daySignals);
 	}
 
 	private void record(Run run, DayResult day, List<Signal> signals) {
@@ -281,8 +260,7 @@ public class BacktestRunService implements AutoCloseable {
 		private Run(String id, BacktestConfig config, BacktestContext context) {
 			this.id = id;
 			this.context = context;
-			List<DayResult> days = config.from().datesUntil(config.to().plusDays(1)).map(DayResult::pending).toList();
-			this.initial = new BacktestRun(id, config, RunStatus.RUNNING, Instant.now(), null, null, days);
+			this.initial = new BacktestRun(id, config, RunStatus.RUNNING, Instant.now(), null, null, List.of());
 		}
 
 		private void startDay() {

@@ -2,12 +2,10 @@ import type { BacktestDay, BacktestDayStatus, BacktestEvent, BacktestRun, Backte
 
 /** A day only moves forward: a late or repeated message must not undo a finished day. */
 const DAY_RANK: Record<BacktestDayStatus, number> = {
-  PENDING: 0,
-  RUNNING: 1,
-  DONE: 2,
-  NO_DATA: 2,
-  FAILED: 2,
-  SKIPPED: 2,
+  RUNNING: 0,
+  DONE: 1,
+  FAILED: 1,
+  CANCELLED: 1,
 };
 
 const isFinalRun = (status: BacktestRunStatus) => status !== 'RUNNING';
@@ -50,14 +48,6 @@ export function mergeRun(current: BacktestRun, fetched: BacktestRun): BacktestRu
   };
 }
 
-/** Days that are over, of all days (0 to 1). */
-export function progress(run: BacktestRun): number {
-  if (run.days.length === 0) {
-    return 0;
-  }
-  return run.days.filter((d) => DAY_RANK[d.status] >= 2).length / run.days.length;
-}
-
 export const isRunning = (run: BacktestRun | null): boolean => run?.status === 'RUNNING';
 
 export function totalBars(day: BacktestDay): number {
@@ -67,30 +57,4 @@ export function totalBars(day: BacktestDay): number {
 /** Rule types that fired on a day, without the symbol list of the key. */
 export function firedRules(day: BacktestDay): string[] {
   return Object.keys(day.byRule).map((key) => key.replace(/\[.*]$/, ''));
-}
-
-export const RANGE_PRESETS = [
-  { label: '1 day', days: 1, months: 0 },
-  { label: '1 week', days: 7, months: 0 },
-  { label: '1 month', days: 0, months: 1 },
-  { label: '3 months', days: 0, months: 3 },
-  { label: '6 months', days: 0, months: 6 },
-] as const;
-
-/**
- * The last day of a range that starts on {@code from} (ISO date) and covers the preset: 1 day ends the same day, 1 week
- * is 7 calendar days, N months end the day before the same date N months later (clamped to the month's end).
- */
-export function presetEnd(from: string, preset: { days: number; months: number }): string {
-  const [year, month, day] = from.split('-').map(Number);
-  const start = new Date(Date.UTC(year, month - 1, day));
-  if (preset.months > 0) {
-    const target = new Date(Date.UTC(year, month - 1 + preset.months, 1));
-    const lastOfTarget = new Date(Date.UTC(target.getUTCFullYear(), target.getUTCMonth() + 1, 0)).getUTCDate();
-    target.setUTCDate(Math.min(day, lastOfTarget));
-    target.setUTCDate(target.getUTCDate() - 1);
-    return target.toISOString().slice(0, 10);
-  }
-  start.setUTCDate(start.getUTCDate() + preset.days - 1);
-  return start.toISOString().slice(0, 10);
 }

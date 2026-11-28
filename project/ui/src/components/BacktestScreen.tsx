@@ -3,19 +3,17 @@ import { useDisclosure } from '@mantine/hooks';
 import { Fragment, useState } from 'react';
 import type { BacktestDay, BacktestDayStatus } from '../api/types';
 import { useBacktest } from '../hooks/useBacktest';
-import { firedRules, progress, totalBars } from '../lib/backtest';
+import { firedRules, totalBars } from '../lib/backtest';
 import { formatNyTime } from '../lib/time';
 import { COLORS } from '../theme';
 import { BacktestConfigModal } from './BacktestConfigModal';
 import { DayAlerts } from './DayAlerts';
 
 const DAY_COLOR: Record<BacktestDayStatus, string> = {
-  PENDING: 'gray',
   RUNNING: 'blue',
   DONE: 'teal',
-  NO_DATA: 'gray',
   FAILED: 'red',
-  SKIPPED: 'yellow',
+  CANCELLED: 'yellow',
 };
 
 const COLUMNS = 8;
@@ -51,7 +49,7 @@ export function BacktestScreen() {
         {run && (
           <Group gap="xs">
             <Text size="sm" c="dimmed">
-              {run.config.from} to {run.config.to}, {run.config.symbols.join(', ')}
+              {run.config.rules.join(', ')} on {run.config.symbols.join(', ')}
             </Text>
             <Badge color={run.status === 'FAILED' ? 'red' : run.status === 'RUNNING' ? 'blue' : 'teal'} variant="light">
               {run.status}
@@ -60,7 +58,7 @@ export function BacktestScreen() {
         )}
       </Group>
 
-      {run && <Progress value={progress(run) * 100} animated={running} size="xs" />}
+      {running && <Progress value={100} animated size="xs" />}
       {error && (
         <Alert color="red" variant="light" title="Backtest">
           {error}
@@ -74,9 +72,15 @@ export function BacktestScreen() {
 
       {!run ? (
         <Text c="dimmed" size="sm">
-          No backtest yet. Open the settings, choose the days, instruments and rules, and press Apply.
+          No backtest yet. Open the settings, choose the rules and instruments, and press Apply: the days are the ones
+          the history provider sends.
         </Text>
       ) : (
+        run.days.length === 0 ? (
+          <Text c="dimmed" size="sm">
+            {running ? 'Waiting for the first day from the history provider…' : 'The history provider sent no days.'}
+          </Text>
+        ) : (
         <Table highlightOnHover verticalSpacing={4} style={{ background: COLORS.panel }}>
           <Table.Thead>
             <Table.Tr>
@@ -102,6 +106,7 @@ export function BacktestScreen() {
             ))}
           </Table.Tbody>
         </Table>
+        )
       )}
 
       <BacktestConfigModal opened={configOpened} onClose={config.close} onApply={start} />
@@ -130,9 +135,16 @@ function DayRows({
         </Table.Td>
         <Table.Td ff="monospace">{day.day}</Table.Td>
         <Table.Td>
-          <Badge color={DAY_COLOR[day.status]} variant="light" size="sm">
-            {day.status.replace('_', ' ')}
-          </Badge>
+          <Group gap={6}>
+            <Badge color={DAY_COLOR[day.status]} variant="light" size="sm">
+              {day.status}
+            </Badge>
+            {day.missing && day.missing.length > 0 && (
+              <Badge color="orange" variant="light" size="sm" title="No bars were sent for these instruments">
+                No bars: {day.missing.join(', ')}
+              </Badge>
+            )}
+          </Group>
         </Table.Td>
         <Table.Td ta="right">{totalBars(day).toLocaleString('en-US')}</Table.Td>
         <Table.Td ta="right">

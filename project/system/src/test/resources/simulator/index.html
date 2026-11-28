@@ -52,6 +52,24 @@
     <div class="error" id="error"></div>
   </div>
 
+  <div class="panel" id="history-panel">
+    <label>History data for backtests</label>
+    <p class="dim" style="margin-top:0">The service pulls these days from the history provider on <span id="h-endpoint" class="dim">…</span> and processes whatever it sends: it never asks for a date. Each day has the bars of the window above (09:22:30 to 10:52:30 New York) for ES, NQ, YM and RTY; weekends have none.</p>
+    <div id="h-form">
+      <div class="row" style="grid-template-columns: 1fr 1fr 1fr">
+        <div><label for="h-from">First day</label><input id="h-from" type="date"></div>
+        <div><label for="h-to">Last day</label><input id="h-to" type="date"></div>
+        <div><label for="h-scenario">Scenario</label><select id="h-scenario"></select></div>
+      </div>
+      <div style="display:flex; gap:8px; align-items:center">
+        <button id="h-apply">Apply</button>
+        <span id="h-summary" class="dim"></span>
+      </div>
+    </div>
+    <div id="h-off" class="dim" hidden>The history provider is not running. Start the adapter with <code>--history-endpoint tcp://127.0.0.1:5558</code>.</div>
+    <div class="error" id="h-error"></div>
+  </div>
+
   <div class="panel">
     <label>Status</label>
     <div id="status" class="dim">Loading…</div>
@@ -112,8 +130,33 @@
     try { await call('/api/stop', {}); refresh(); } catch (e) { el('error').textContent = e.message; }
   });
 
+  function showHistory(h) {
+    el('h-form').hidden = !h.enabled;
+    el('h-off').hidden = h.enabled;
+    if (!h.enabled) return;
+    el('h-endpoint').textContent = h.endpoint;
+    el('h-from').value = h.from;
+    el('h-to').value = h.to;
+    el('h-scenario').value = h.scenario;
+    el('h-summary').textContent = h.openDays + ' trading days with data';
+  }
+
+  el('h-apply').addEventListener('click', async () => {
+    el('h-error').textContent = '';
+    try {
+      showHistory(await call('/api/history', { from: el('h-from').value, to: el('h-to').value, scenario: el('h-scenario').value }));
+    } catch (e) { el('h-error').textContent = e.message; }
+  });
+
   (async () => {
     scenarios = await call('/api/scenarios');
+    el('h-scenario').replaceChildren(...[{ id: 'rotate', title: 'All four, taking turns by date' }, ...scenarios].map((s) => {
+      const option = document.createElement('option');
+      option.value = s.id;
+      option.textContent = s.title;
+      return option;
+    }));
+    showHistory(await call('/api/history'));
     el('scenario').replaceChildren(...scenarios.map((s) => {
       const option = document.createElement('option');
       option.value = s.id;

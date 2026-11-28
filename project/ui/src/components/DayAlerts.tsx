@@ -9,7 +9,7 @@ import { COLORS } from '../theme';
 export function DayAlerts({ runId, day }: { runId: string; day: BacktestDay }) {
   const [signals, setSignals] = useState<Signal[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const settled = day.status !== 'PENDING' && day.status !== 'RUNNING';
+  const settled = day.status !== 'RUNNING';
 
   useEffect(() => {
     if (!settled) {
@@ -30,7 +30,7 @@ export function DayAlerts({ runId, day }: { runId: string; day: BacktestDay }) {
   if (!settled) {
     return (
       <Text size="sm" c="dimmed">
-        {day.status === 'RUNNING' ? 'Running this day…' : 'Not run yet'}
+        Running this day…
       </Text>
     );
   }
@@ -54,7 +54,9 @@ export function DayAlerts({ runId, day }: { runId: string; day: BacktestDay }) {
   if (signals.length === 0) {
     return (
       <Text size="sm" c="dimmed">
-        {day.status === 'NO_DATA' ? 'No data for this day' : 'The rules emitted nothing this day'}
+        {day.missing && day.missing.length > 0
+          ? `The rules emitted nothing: no bars were sent for ${day.missing.join(', ')}`
+          : 'The rules emitted nothing this day'}
       </Text>
     );
   }

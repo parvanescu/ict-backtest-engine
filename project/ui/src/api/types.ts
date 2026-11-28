@@ -58,10 +58,10 @@ export interface SignalHistory {
   signals: Signal[];
 }
 
-export type BacktestDayStatus = 'PENDING' | 'RUNNING' | 'DONE' | 'NO_DATA' | 'FAILED' | 'SKIPPED';
+export type BacktestDayStatus = 'RUNNING' | 'DONE' | 'FAILED' | 'CANCELLED';
 export type BacktestRunStatus = 'RUNNING' | 'DONE' | 'CANCELLED' | 'FAILED';
 
-/** The parent row of a backtested day. */
+/** The parent row of a backtested day; days appear as the history provider sends them. */
 export interface BacktestDay {
   /** Trading day, ISO date. */
   day: string;
@@ -75,12 +75,12 @@ export interface BacktestDay {
   /** ISO-8601 UTC time of the bar behind the first signal. */
   firstSignal?: string;
   durationMs: number;
+  /** Symbols the provider sent no bar for on this day; the rules cannot judge the day without them. */
+  missing?: string[];
   error?: string;
 }
 
 export interface BacktestConfig {
-  from: string;
-  to: string;
   symbols: string[];
   rules: string[];
 }

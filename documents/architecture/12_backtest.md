@@ -1,13 +1,16 @@
 # Backtest
 
-Part of [[00_architecture_overview]]. Reuses the rules of [[04_rule_model]] and [[05_rule_lifecycle]]; the history wire format is in [[06_market_data_contract]]; endpoints and properties in [[09_build_and_run]].
+Part of [[00_architecture_overview]]. Reuses the rules of [[04_rule_model]] and [[05_rule_lifecycle]]; the history wire format is in [[06_market_data_contract]]; endpoints and properties in [[09_build_and_run]]. Writing a real history provider: [[07_history_provider_guide]].
 
 A backtest runs the **same rule code as live** over historical trading days and records, per day, what the rules reported. The only things that differ from live are where bars come from and how rules are scheduled.
 
+**The service chooses rules, never data.** A run is configured with the rules (later also their fields) and the instruments they need. It has no date range. The history provider decides which days exist, with which timestamps, and when they end; the service processes what it receives, as it does with live bars. To change the time span you configure the provider (for the simulator: its page).
+
 ```mermaid
 flowchart LR
-    H[History service] -- "REQ/REP chunks" --> A[ZmqReqRepBacktestAdapter]
-    A -- "DayBatch: one list per symbol" --> F[DayFeeder]
+    H[History provider] -- "REQ/REP: start, page tokens" --> A[ZmqReqRepBacktestAdapter]
+    A -- "pages per instrument" --> D[DayAligner]
+    D -- "DayBatch: one list per instrument" --> F[DayFeeder]
     F -- "bars in time order" --> P[BacktestDataProvider per symbol]
     P --> B[Basic rules] --> R[Aggregate rule inline]
     R -- RuleResult --> S[BacktestRunService]
@@ -17,28 +20,35 @@ flowchart LR
 
 ## Run lifecycle
 
-1. `POST /api/backtests` with `{from, to, symbols, rules}`. The request is validated (range at most `alert.backtest.max-days`, rule types known, enough symbols) and the run is created with one `PENDING` row per calendar date. The response is `202` with the run.
+1. `POST /api/backtests` with `{symbols, rules}`. The request is validated (rule types known, enough distinct valid symbols) and the run is created **with no days**. The response is `202` with the run.
 2. A run owns a **private context** (its own `ProviderManager` and `RuleRegistry` built from the same factories), so it never touches live rules or live signals, and runs can go in parallel.
-3. For each day: fetch (the next day is fetched while the current one is processed, never further ahead), publish, record. Status per day: `PENDING`, `RUNNING`, `DONE`, `NO_DATA` (empty day, e.g. a weekend), `FAILED` (fetch error, invalid bars, rule error; the run continues), `SKIPPED` (cancelled).
-4. Run status: `RUNNING`, `DONE`, `CANCELLED` (`DELETE /api/backtests/{runId}`), `FAILED` (unexpected error).
+3. The run asks the provider for the first page of each instrument and then, day after day: `DayAligner` releases the next trading day, the bars are fed to the rules, a row is recorded. The next day is fetched while the current one is processed, never further ahead.
+4. **Days appear as the provider sends them**, dated from their bars; there is no list of days to fill in and no progress percentage (the total is unknown). Day status: `RUNNING`, `DONE`, `FAILED` (the rules or the bar order failed that day; the run goes on), `CANCELLED` (cut by cancel).
+5. Run status: `RUNNING`, `DONE` (the provider has no more pages), `CANCELLED` (`DELETE /api/backtests/{runId}`), `FAILED`.
 
-Rules reset their state by themselves when the first bar of a new trading day arrives, so no day reset step exists. A day labelled `D` is the grid's trading day: 18:00 New York on the evening before up to 18:00 on `D`.
+A page that cannot be fetched (no reply after the retries, an error reply, invalid bars) **fails the run** and keeps the days already done: the instrument's chain has no next token without that page, and the service never guesses dates.
 
-## Providers and ordering
+Rules reset their state by themselves when the first bar of a new trading day arrives, so no day reset step exists.
 
-The history adapter hands over **a whole day, one list per symbol**. `BacktestDataProvider` replaces `ZmqDataProvider` behind the same `DataProvider` interface and `ProviderManager`, so rules subscribe to `OHLCV.<symbol>` exactly as live, and each bar reaches only the rules of its symbol.
+## Aligning instruments
 
-`DayFeeder` merges the lists into **one global time order** (`startTime`, ties by symbol). Live arrival order across symbols is not deterministic; the backtest's is, so a run is repeatable. A list out of order, or holding another symbol's bar, fails the day.
+Each instrument has its own chain of pages (a page gives the token of the next), fetched in parallel. `DayAligner` turns the chains into trading days:
+
+- bars are dated by their own timestamps with `TimeGrid` (18:00 New York to 18:00); page boundaries mean nothing, a page may hold several days or end in the middle of one;
+- **a day is released only when every instrument that has bars on it has delivered them**, which needs each chain read one page ahead (to know the day is complete): about two days per instrument in memory;
+- an instrument with no bars on a day, or whose chain ended earlier, contributes an empty list. It is not waited for and not an error. The day row lists it as "No bars: ES", because a rule that needs it cannot judge that day. Emitting nothing in that case is the rule's own behaviour (the sweep rule never judges a day with a missing instrument).
+
+## Providers, ordering and sync between instruments
+
+`BacktestDataProvider` replaces `ZmqDataProvider` behind the same `DataProvider` interface and `ProviderManager`, so rules subscribe to `OHLCV.<symbol>` exactly as live, and each bar reaches only the rules of its symbol.
+
+`DayFeeder` merges the lists of a day into **one global time order** (`startTime`, ties by symbol). The framework has no cross-instrument sync layer: multi-instrument rules correlate bars by event time themselves (for the sweep rule: pending checks decided by a bar at, or after, the trigger second of the other instrument; see [[06_sequence_range_sweep_design]]). Live arrival order across instruments is not deterministic and the rules tolerate that. The backtest's merged order has no skew at all, so a run is repeatable, and it avoids live's rare cases (an instrument more than 64 s ahead of another can have a check dropped silently; "one event per target" can keep a later second). A backtest can therefore differ from live on a day where live skew caused one of those.
 
 ## Rates and threading
 
-A full day is up to 86,400 bars per symbol, 345,600 for four symbols, published from the run's single thread as fast as the rules consume them. Nothing is sent per bar: only a `DayResult` per day leaves the process.
+A full day is up to 86,400 bars per instrument, 345,600 for four, published from the run's single thread as fast as the rules consume them. Nothing is sent per bar: only a `DayResult` per day leaves the process.
 
-Live aggregate rules own a queue and a thread (providers call them from several threads). `AggregateRule.enqueue` is unbounded, so an unthrottled feeder would flood it. In a backtest, `RuleRegistry` is built with `inline = true` and each aggregate processes an event **on the calling thread, before the call returns**. That is the backpressure: there is no queue, the order is deterministic, and memory stays at about two days of bars.
-
-## Transfer
-
-One request per symbol and chunk (3,600 bars by default, about 0.5 MB of JSON), symbols in parallel, each on its own socket. A request without a reply is retried on a new socket (`alert.backtest.retries`), then the day fails. Format: [[06_market_data_contract]].
+Live aggregate rules own a queue and a thread (providers call them from several threads). `AggregateRule.enqueue` is unbounded, so an unthrottled feeder would flood it. In a backtest, `RuleRegistry` is built with `inline = true` and each aggregate processes an event **on the calling thread, before the call returns**. That is the backpressure: there is no queue, the order is deterministic.
 
 ## Results
 
@@ -48,15 +58,17 @@ One request per symbol and chunk (3,600 bars by default, about 0.5 MB of JSON), 
 
 | Call | Use |
 |------|-----|
-| `GET /api/backtests/catalog` | `{available, rules:[{type, minSymbols}]}` for the configuration dialog |
-| `POST /api/backtests` | Start a run |
-| `GET /api/backtests`, `GET /api/backtests/{runId}` | List runs; one run with its day rows (use it to catch up after subscribing) |
+| `GET /api/backtests/catalog` | `{available, rules:[{type, minSymbols}]}` for the settings dialog |
+| `POST /api/backtests` | Start a run with `{symbols, rules}` |
+| `GET /api/backtests`, `GET /api/backtests/{runId}` | List runs; one run with its day rows so far (use it to catch up after subscribing) |
 | `DELETE /api/backtests/{runId}` | Cancel |
 | `GET /api/backtests/{runId}/days/{day}/signals` | The alerts of a day, for the detail row |
-| `/topic/backtests/{runId}` | `BacktestEvent {runId, status?, error?, day?}`: a changed day row, or the new run status |
+| `/topic/backtests/{runId}` | `BacktestEvent {runId, status?, error?, day?}`: a day row that appeared or changed, or the new run status |
 
 A client subscribes to the topic, then fetches the run, then merges events by day.
 
 ## Trying it locally
 
-`./gradlew demoAdapter --args="--history-endpoint tcp://127.0.0.1:5558"` starts the demo history service next to the simulator: every weekday from 2026-10-12 to 2027-04-12, 90 minutes of bars per day (the simulator's window), with the four scenarios taking turns by date. Start the service with `ALERT_BACKTEST_ENDPOINT=tcp://127.0.0.1:5558` (compose does this for you), open the UI, switch to `Backtest`, pick 2026-10-12 as the first day and use the `1 day` to `6 months` buttons for the last day. A 6-month run (130 trading days, 52 weekend days without data) takes about a minute, nearly all of it the demo service generating bars.
+`./gradlew demoAdapter --args="--history-endpoint tcp://127.0.0.1:5558"` starts the simulator with a history provider. Its page (`http://127.0.0.1:5557`) has a **History data for backtests** panel: first day, last day and scenario (one of the four, or all four taking turns by date). It serves every weekday of that span, 90 minutes of bars per day (the simulator's window); the defaults are 2026-10-12 to 2027-04-12. Apply changes the data the next run sees. Start the service with `ALERT_BACKTEST_ENDPOINT=tcp://127.0.0.1:5558` (compose does this), open the UI, switch to `Backtest`, choose the rules and press `Apply`.
+
+For a provider with real data, or a different language, see [[07_history_provider_guide]], which comes with a complete Python example (`documents/implementation_strategy/examples/history_provider_example.py`).
