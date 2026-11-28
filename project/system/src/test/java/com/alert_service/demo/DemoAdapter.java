@@ -29,8 +29,9 @@ import com.alert_service.marketdata.OhlcvBar;
  * is given, simulated seconds per real second, default 60), {@code --scenario} (play that scenario as soon as the
  * service is subscribed, without the page), {@code --history-endpoint} (also answer backtest history requests on this
  * REP endpoint, e.g. {@code tcp://*:5558}; see {@link HistoryServer}), {@code --history-from} and
- * {@code --history-to} (the weekdays it has data for, default 2026-10-12 to 2027-04-12, six months) and
+ * {@code --history-to} (the weekdays it has data for at start, default 2026-10-12 to 2027-04-12, six months) and
  * {@code --history-scenario} (one scenario id for every day; default {@code rotate}: the four take turns by date).
+ * The span and scenario can then be changed on the simulator page.
  */
 public final class DemoAdapter {
 
@@ -50,28 +51,28 @@ public final class DemoAdapter {
 		LocalDate historyFrom = LocalDate.parse(option(args, "--history-from", "2026-10-12"));
 		LocalDate historyTo = LocalDate.parse(option(args, "--history-to", "2027-04-12"));
 		try (ZContext context = new ZContext()) {
+			HistoryServer history = null;
 			if (historyEndpoint != null) {
-				Scenario served = historyScenario.equals("rotate") ? null
-						: Scenarios.byId(historyScenario)
-							.orElseThrow(() -> new IllegalArgumentException("Unknown scenario " + historyScenario));
-				HistoryServer history = new HistoryServer(historyEndpoint, historyFrom, historyTo, served);
+				history = new HistoryServer(historyEndpoint,
+						new HistoryServer.Config(historyFrom, historyTo, historyScenario));
+				HistoryServer started = history;
 				Runtime.getRuntime().addShutdownHook(new Thread(() -> {
 					try {
-						history.close();
+						started.close();
 					}
 					catch (InterruptedException ex) {
 						Thread.currentThread().interrupt();
 					}
 				}));
-				System.out.println("History service for backtests on " + history.endpoint() + ": weekdays "
-						+ historyFrom + " to " + historyTo + " (" + (served == null ? "scenarios take turns" : historyScenario)
-						+ "), no data on other days");
+				System.out.println("History provider for backtests on " + history.endpoint() + ": weekdays "
+						+ historyFrom + " to " + historyTo + " (" + historyScenario
+						+ "); change it on the simulator page");
 			}
 			ZMQ.Socket socket = context.createSocket(SocketType.XPUB);
 			socket.bind(endpoint);
 			System.out.println("Demo adapter bound on " + endpoint);
 			try (Simulator simulator = new Simulator(new ZmqWire(socket));
-					SimulatorServer server = new SimulatorServer(simulator, controlHost, controlPort)) {
+					SimulatorServer server = new SimulatorServer(simulator, history, controlHost, controlPort)) {
 				System.out.println("Simulator page on http://" + controlHost + ":" + server.port());
 				if (scenario != null) {
 					playWhenSubscribed(simulator, scenario, speed);

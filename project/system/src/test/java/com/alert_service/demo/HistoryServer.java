@@ -19,46 +19,74 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * A stand-in history service for trying the backtest: answers the REQ/REP requests of
- * {@code 06_market_data_contract} with generated {@link Scenarios scenario} days.
- * <p>
- * It serves every weekday from {@code from} to {@code to}; weekends and days outside the span have no data, like a
- * closed market. A day is generated when first asked for (a 6-month span is never held in memory) from the scenario
- * and a seed taken from its date, so a day always looks the same. With a fixed scenario every day plays it; without,
- * the four scenarios take turns by date, so a long run shows days with events and days without.
+ * A stand-in history provider for trying the backtest, and the reference implementation of the provider side of the
+ * contract in {@code documents/implementation_strategy/06_market_data_contract.md} (how to write a real one:
+ * {@code 07_history_provider_guide.md}). It binds a ZeroMQ REP socket and answers two requests:
+ * <ul>
+ * <li>{@code start}: the token of the first page of every symbol it has data for.</li>
+ * <li>{@code page}: one trading day of one symbol (the bars of {@link ScenarioPlayer}'s window, split into chunks of
+ * {@code chunkBars} bars) and the token of the next day, or null after the last one.</li>
+ * </ul>
+ * The provider alone decides which days exist: the {@link Config} (set at start and changeable on the simulator
+ * page) names the first and last date and the scenario. Weekends and dates outside the span have no data. A token is
+ * {@code SYMBOL@DATE}; the server keeps no per-client state, so any token can be asked for again. A day is generated
+ * when asked for (a 6-month span is never held in memory) from its scenario and a seed taken from its date, so a day
+ * always looks the same.
  */
 public final class HistoryServer implements AutoCloseable {
 
+	public static final String ROTATE = "rotate";
+	private static final int DEFAULT_CHUNK_BARS = 3600;
 	/** Generated days kept for the several requests (4 symbols, several chunks) that fetch one day. */
 	private static final int CACHED_DAYS = 3;
 
-	private final LocalDate from;
-	private final LocalDate to;
-	private final Scenario fixed;
+	/**
+	 * What the provider has.
+	 *
+	 * @param scenario a scenario id for every day, or {@link #ROTATE} for the four scenarios to take turns by date
+	 */
+	public record Config(LocalDate from, LocalDate to, String scenario) {
+
+		public Config {
+			if (from == null || to == null) {
+				throw new IllegalArgumentException("from and to are required");
+			}
+			if (to.isBefore(from)) {
+				throw new IllegalArgumentException("to is before from");
+			}
+			if (scenario == null || (!scenario.equals(ROTATE) && Scenarios.byId(scenario).isEmpty())) {
+				throw new IllegalArgumentException("Unknown scenario " + scenario + ", use " + ROTATE + " or one of "
+						+ Scenarios.ALL.stream().map(Scenario::id).toList());
+			}
+		}
+
+		/** The weekdays between {@code from} and {@code to}. */
+		public long openDays() {
+			return from.datesUntil(to.plusDays(1)).filter(HistoryServer::isWeekday).count();
+		}
+	}
+
+	private final int chunkBars;
 	private final Map<LocalDate, Map<String, List<OhlcvBar>>> days = new LinkedHashMap<>();
 	private final JsonMapper mapper = JsonMapper.builder().build();
 	private final ZContext context = new ZContext();
 	private final ZMQ.Socket socket;
 	private final Thread thread;
 	private final String endpoint;
+	private volatile Config config;
 	private volatile boolean running = true;
 
-	/** Serves only the scenarios' own day, 2026-10-12, with {@code scenario}. */
-	public HistoryServer(String endpoint, Scenario scenario) {
-		this(endpoint, ScenarioPlayer.DAY, ScenarioPlayer.DAY, scenario);
+	public HistoryServer(String endpoint, Config config) {
+		this(endpoint, config, DEFAULT_CHUNK_BARS);
 	}
 
 	/**
-	 * @param endpoint a ZeroMQ endpoint to bind, e.g. {@code tcp://*:5558}; a trailing {@code :*} picks a free port
-	 * @param fixed    the scenario every day plays, or null for the scenarios to take turns
+	 * @param endpoint  a ZeroMQ endpoint to bind, e.g. {@code tcp://*:5558}; a trailing {@code :*} picks a free port
+	 * @param chunkBars bars per reply; a page with more bars is sent in several chunks
 	 */
-	public HistoryServer(String endpoint, LocalDate from, LocalDate to, Scenario fixed) {
-		if (to.isBefore(from)) {
-			throw new IllegalArgumentException("to is before from");
-		}
-		this.from = from;
-		this.to = to;
-		this.fixed = fixed;
+	public HistoryServer(String endpoint, Config config, int chunkBars) {
+		this.config = config;
+		this.chunkBars = chunkBars;
 		socket = context.createSocket(SocketType.REP);
 		socket.setReceiveTimeOut(200);
 		socket.bind(endpoint);
@@ -71,14 +99,42 @@ public final class HistoryServer implements AutoCloseable {
 		return endpoint;
 	}
 
-	/** The scenario played on {@code day}. */
-	Scenario scenarioOn(LocalDate day) {
-		return fixed != null ? fixed : Scenarios.ALL.get((int) Math.floorMod(day.toEpochDay(), Scenarios.ALL.size()));
+	public Config config() {
+		return config;
 	}
 
-	boolean hasData(LocalDate day) {
-		return !day.isBefore(from) && !day.isAfter(to) && day.getDayOfWeek() != DayOfWeek.SATURDAY
-				&& day.getDayOfWeek() != DayOfWeek.SUNDAY;
+	/** Changes what the provider has. Pages already handed out stay valid if their day is still in the span. */
+	public synchronized void configure(Config newConfig) {
+		this.config = newConfig;
+		days.clear();
+	}
+
+	static boolean isWeekday(LocalDate day) {
+		return day.getDayOfWeek() != DayOfWeek.SATURDAY && day.getDayOfWeek() != DayOfWeek.SUNDAY;
+	}
+
+	/** The scenario played on {@code day}. */
+	Scenario scenarioOn(LocalDate day) {
+		Config current = config;
+		return current.scenario().equals(ROTATE)
+				? Scenarios.ALL.get((int) Math.floorMod(day.toEpochDay(), Scenarios.ALL.size()))
+				: Scenarios.byId(current.scenario()).orElseThrow();
+	}
+
+	private boolean hasData(LocalDate day) {
+		Config current = config;
+		return !day.isBefore(current.from()) && !day.isAfter(current.to()) && isWeekday(day);
+	}
+
+	/** The first day with data on or after {@code day}, or null. */
+	private LocalDate firstOpenDay(LocalDate day) {
+		Config current = config;
+		for (LocalDate d = day; !d.isAfter(current.to()); d = d.plusDays(1)) {
+			if (hasData(d)) {
+				return d;
+			}
+		}
+		return null;
 	}
 
 	private void serve() {
@@ -95,13 +151,67 @@ public final class HistoryServer implements AutoCloseable {
 				if (ex instanceof InterruptedException) {
 					Thread.currentThread().interrupt();
 				}
-				reply = "{\"error\":" + mapper.writeValueAsString("Bad request: " + ex.getMessage()) + "}";
+				reply = error("Bad request: " + ex.getMessage());
 			}
 			socket.send(reply.getBytes(StandardCharsets.UTF_8), 0);
 		}
 	}
 
-	private Map<String, List<OhlcvBar>> generate(LocalDate day) throws InterruptedException {
+	private String error(String message) {
+		return mapper.writeValueAsString(Map.of("error", message));
+	}
+
+	private String reply(JsonNode request) throws InterruptedException {
+		String op = request.path("op").asString("");
+		return switch (op) {
+			case "start" -> start(request);
+			case "page" -> page(request);
+			default -> error("Unknown op '" + op + "', expected start or page");
+		};
+	}
+
+	private String start(JsonNode request) {
+		LocalDate first = firstOpenDay(config.from());
+		Map<String, String> pages = new LinkedHashMap<>();
+		for (JsonNode symbol : request.path("symbols")) {
+			if (first != null && ScenarioPlayer.SYMBOLS.contains(symbol.asString(""))) {
+				pages.put(symbol.asString(), token(symbol.asString(), first));
+			}
+		}
+		return mapper.writeValueAsString(Map.of("pages", pages));
+	}
+
+	private String page(JsonNode request) throws InterruptedException {
+		String token = request.path("page").asString("");
+		int at = token.indexOf('@');
+		if (at < 1) {
+			return error("Unknown page token '" + token + "'");
+		}
+		String symbol = token.substring(0, at);
+		LocalDate day = LocalDate.parse(token.substring(at + 1));
+		int chunk = request.path("chunk").asInt(0);
+		List<OhlcvBar> all = hasData(day) ? generate(day).getOrDefault(symbol, List.of()) : List.of();
+		int chunks = Math.max(1, (all.size() + chunkBars - 1) / chunkBars);
+		List<OhlcvBar> slice = all.subList(Math.min(chunk * chunkBars, all.size()),
+				Math.min((chunk + 1) * chunkBars, all.size()));
+		LocalDate nextDay = firstOpenDay(day.plusDays(1));
+		StringBuilder json = new StringBuilder("{\"chunk\":%d,\"chunks\":%d,\"next\":%s,\"bars\":["
+			.formatted(chunk, chunks, nextDay == null ? "null" : "\"" + token(symbol, nextDay) + "\""));
+		for (int i = 0; i < slice.size(); i++) {
+			OhlcvBar bar = slice.get(i);
+			json.append(i == 0 ? "" : ",")
+				.append("{\"startTime\":%d,\"open\":%s,\"high\":%s,\"low\":%s,\"close\":%s,\"volume\":%d}"
+					.formatted(bar.startTime(), bar.open().toPlainString(), bar.high().toPlainString(),
+							bar.low().toPlainString(), bar.close().toPlainString(), bar.volume()));
+		}
+		return json.append("]}").toString();
+	}
+
+	private static String token(String symbol, LocalDate day) {
+		return symbol + "@" + day;
+	}
+
+	private synchronized Map<String, List<OhlcvBar>> generate(LocalDate day) throws InterruptedException {
 		Map<String, List<OhlcvBar>> bars = days.get(day);
 		if (bars == null) {
 			Map<String, List<OhlcvBar>> generated = new HashMap<>();
@@ -114,28 +224,6 @@ public final class HistoryServer implements AutoCloseable {
 			}
 		}
 		return bars;
-	}
-
-	private String reply(JsonNode request) throws InterruptedException {
-		String dayText = request.get("day").asString();
-		LocalDate day = LocalDate.parse(dayText);
-		String symbol = request.get("symbol").asString();
-		int chunk = request.get("chunk").asInt();
-		int chunkSize = request.get("chunkSize").asInt();
-		List<OhlcvBar> all = hasData(day) ? generate(day).getOrDefault(symbol, List.of()) : List.of();
-		int chunks = (all.size() + chunkSize - 1) / chunkSize;
-		List<OhlcvBar> slice = all.subList(Math.min(chunk * chunkSize, all.size()),
-				Math.min((chunk + 1) * chunkSize, all.size()));
-		StringBuilder json = new StringBuilder("{\"symbol\":\"%s\",\"day\":\"%s\",\"chunk\":%d,\"chunks\":%d,\"bars\":["
-			.formatted(symbol, dayText, chunk, chunks));
-		for (int i = 0; i < slice.size(); i++) {
-			OhlcvBar bar = slice.get(i);
-			json.append(i == 0 ? "" : ",")
-				.append("{\"startTime\":%d,\"open\":%s,\"high\":%s,\"low\":%s,\"close\":%s,\"volume\":%d}"
-					.formatted(bar.startTime(), bar.open().toPlainString(), bar.high().toPlainString(),
-							bar.low().toPlainString(), bar.close().toPlainString(), bar.volume()));
-		}
-		return json.append("]}").toString();
 	}
 
 	@Override
