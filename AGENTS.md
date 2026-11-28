@@ -31,3 +31,8 @@ Java service (ZeroMQ market data in, STOMP/WebSocket signals out) plus a React U
 - Core classes (`ProviderManager`, `RuleRegistry`, rules, `TimeGrid`) carry no Spring annotations; keep them framework-free so unit tests build them directly. Only the `*Factory` classes are `@Component`.
 
 <!-- /bmad:context -->
+
+## Backtest and history providers
+
+- Backtest: `documents/architecture/12_backtest.md`. Writing a real history provider for it (wire contract, guide, working Python example): `documents/implementation_strategy/06_market_data_contract.md` and `07_history_provider_guide.md`. The simulator's provider is `HistoryServer` in the test sources.
+

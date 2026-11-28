@@ -2,16 +2,10 @@ package com.alert_service.backtest;
 
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
-import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -21,20 +15,24 @@ import org.zeromq.ZMQ;
 
 import com.alert_service.marketdata.OhlcvBar;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonInclude;
 
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * Pulls a day from the history service over ZeroMQ REQ/REP: one request per symbol and chunk, because a full day
- * of 1-second bars (86,400 per symbol) is too large for one JSON frame. The symbols of a day are fetched in
- * parallel, each on its own socket; a request that times out is retried on a fresh socket (the REQ socket cannot
- * be reused after a missed reply).
- * <p>
- * Request: {@code {"day":"2026-10-12","symbol":"ES","chunk":0,"chunkSize":3600}}.
- * Reply: {@code {"symbol":"ES","day":"2026-10-12","chunk":0,"chunks":24,"bars":[BarEvent...]}} or
- * {@code {"error":"..."}}. {@code chunks} is the total for that symbol and day (0 when there is no data).
- * Contract details: {@code documents/implementation_strategy/06_market_data_contract.md}.
+ * Talks to the history provider over ZeroMQ REQ/REP. Two kinds of request, both JSON, one reply each:
+ * <ul>
+ * <li>{@code {"op":"start","symbols":["ES","NQ"]}} is answered with {@code {"pages":{"ES":"token",...}}}, the first
+ * page token of each symbol the provider has data for.</li>
+ * <li>{@code {"op":"page","symbol":"ES","page":"token","chunk":0}} is answered with
+ * {@code {"chunk":0,"chunks":1,"bars":[...],"next":"token"|null}}. A page too large for one reply is split by the
+ * provider into {@code chunks} replies; the service asks for chunks 0 to {@code chunks - 1} and joins them.
+ * {@code chunks} may be left out for a single reply, and {@code next} is read from the last chunk.</li>
+ * </ul>
+ * Any reply may be {@code {"error":"text"}}. A request without a reply in time is repeated on a fresh socket (a REQ
+ * socket cannot be reused after a missed reply), then fails: asking again is safe because a token always gives the
+ * same page. Full contract: {@code documents/implementation_strategy/06_market_data_contract.md}.
  */
 public class ZmqReqRepBacktestAdapter implements BacktestAdapter, AutoCloseable {
 
@@ -44,7 +42,6 @@ public class ZmqReqRepBacktestAdapter implements BacktestAdapter, AutoCloseable 
 	private final BacktestProperties properties;
 	private final JsonMapper mapper;
 	private final ZContext context = new ZContext();
-	private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
 
 	public ZmqReqRepBacktestAdapter(BacktestProperties properties, JsonMapper mapper) {
 		this.properties = properties;
@@ -57,88 +54,80 @@ public class ZmqReqRepBacktestAdapter implements BacktestAdapter, AutoCloseable 
 	}
 
 	@Override
-	public DayBatch fetchDay(LocalDate day, Collection<String> symbols) {
-		Map<String, CompletableFuture<List<OhlcvBar>>> pending = new LinkedHashMap<>();
-		for (String symbol : symbols) {
-			pending.put(symbol, CompletableFuture.supplyAsync(() -> fetchSymbol(day, symbol), executor));
+	public Map<String, String> start(Collection<String> symbols) {
+		Reply reply = exchange(new StartRequest("start", List.copyOf(symbols)), "start");
+		if (reply.pages() == null) {
+			throw new BacktestDataException("The start reply has no \"pages\"");
 		}
-		Map<String, List<OhlcvBar>> bars = new LinkedHashMap<>();
-		try {
-			pending.forEach((symbol, future) -> bars.put(symbol, future.join()));
-		}
-		catch (CompletionException ex) {
-			pending.values().forEach(f -> f.cancel(true));
-			Throwable cause = ex.getCause() == null ? ex : ex.getCause();
-			throw cause instanceof BacktestDataException data ? data
-					: new BacktestDataException("Fetching " + day + " failed: " + cause.getMessage(), cause);
-		}
-		return new DayBatch(day, bars);
-	}
-
-	private List<OhlcvBar> fetchSymbol(LocalDate day, String symbol) {
-		List<OhlcvBar> bars = new ArrayList<>();
-		ZMQ.Socket socket = newSocket();
-		try {
-			int chunks = 1;
-			for (int chunk = 0; chunk < chunks; chunk++) {
-				Reply reply = null;
-				for (int attempt = 0; reply == null; attempt++) {
-					reply = request(socket, new Request(day.toString(), symbol, chunk, properties.chunkSize()));
-					if (reply == null) {
-						socket.close();
-						if (attempt >= properties.retries()) {
-							throw new BacktestDataException("No reply for " + symbol + " " + day + " chunk " + chunk
-									+ " from " + properties.endpoint() + " after " + (attempt + 1) + " attempts");
-						}
-						log.warn("No reply for {} {} chunk {}, retrying", symbol, day, chunk);
-						socket = newSocket();
-					}
-				}
-				validate(reply, day, symbol, chunk);
-				chunks = reply.chunks();
-				if (chunks > MAX_CHUNKS) {
-					throw new BacktestDataException("Implausible chunk count " + chunks + " for " + symbol);
-				}
-				for (Bar bar : reply.bars()) {
-					bars.add(toBar(bar, symbol));
-				}
+		reply.pages().forEach((symbol, token) -> {
+			if (!symbols.contains(symbol) || token == null || token.isBlank()) {
+				throw new BacktestDataException("Unexpected start page for " + symbol + ": " + token);
 			}
-			return bars;
-		}
-		finally {
-			socket.close();
-		}
+		});
+		return Map.copyOf(reply.pages());
 	}
 
-	private ZMQ.Socket newSocket() {
-		ZMQ.Socket socket = context.createSocket(SocketType.REQ);
-		socket.setLinger(0);
-		socket.setReceiveTimeOut((int) properties.requestTimeout().toMillis());
-		socket.connect(properties.endpoint());
-		return socket;
+	@Override
+	public Page page(String symbol, String token) {
+		List<OhlcvBar> bars = new ArrayList<>();
+		int chunks = 1;
+		String next = null;
+		for (int chunk = 0; chunk < chunks; chunk++) {
+			Reply reply = exchange(new PageRequest("page", symbol, token, chunk), symbol + " page " + token);
+			if (reply.chunk() != null && reply.chunk() != chunk) {
+				throw new BacktestDataException("Asked for chunk " + chunk + " of " + symbol + " page " + token
+						+ ", got " + reply.chunk());
+			}
+			if (reply.bars() == null) {
+				throw new BacktestDataException("The reply for " + symbol + " page " + token + " has no \"bars\"");
+			}
+			chunks = reply.chunks() == null ? 1 : reply.chunks();
+			if (chunks < 1 || chunks > MAX_CHUNKS) {
+				throw new BacktestDataException("Implausible chunk count " + chunks + " for " + symbol + " page " + token);
+			}
+			reply.bars().forEach(bar -> bars.add(toBar(bar, symbol)));
+			next = reply.next() == null || reply.next().isBlank() ? null : reply.next();
+		}
+		return new Page(bars, next);
 	}
 
-	/** @return the reply, or null if none arrived in time */
-	private Reply request(ZMQ.Socket socket, Request request) {
+	/** One request, with the retries. */
+	private Reply exchange(Object request, String what) {
+		byte[] payload = mapper.writeValueAsBytes(request);
+		int attempts = properties.retries() + 1;
+		for (int attempt = 1; attempt <= attempts; attempt++) {
+			ZMQ.Socket socket = context.createSocket(SocketType.REQ);
+			try {
+				socket.setLinger(0);
+				socket.setReceiveTimeOut((int) properties.requestTimeout().toMillis());
+				socket.connect(properties.endpoint());
+				socket.send(payload, 0);
+				byte[] reply = socket.recv();
+				if (reply != null) {
+					return parse(reply, what);
+				}
+				log.warn("No reply for {} (attempt {} of {})", what, attempt, attempts);
+			}
+			finally {
+				socket.close();
+			}
+		}
+		throw new BacktestDataException("No reply for " + what + " from " + properties.endpoint() + " after "
+				+ attempts + " attempts");
+	}
+
+	private Reply parse(byte[] bytes, String what) {
+		Reply reply;
 		try {
-			socket.send(mapper.writeValueAsBytes(request), 0);
-			byte[] payload = socket.recv();
-			return payload == null ? null : mapper.readValue(new String(payload, StandardCharsets.UTF_8), Reply.class);
+			reply = mapper.readValue(new String(bytes, StandardCharsets.UTF_8), Reply.class);
 		}
 		catch (JacksonException ex) {
-			throw new BacktestDataException("Malformed reply from history service: " + ex.getOriginalMessage(), ex);
+			throw new BacktestDataException("Malformed reply for " + what + ": " + ex.getOriginalMessage(), ex);
 		}
-	}
-
-	private static void validate(Reply reply, LocalDate day, String symbol, int chunk) {
 		if (reply.error() != null) {
-			throw new BacktestDataException("History service: " + reply.error());
+			throw new BacktestDataException("History provider, " + what + ": " + reply.error());
 		}
-		if (!symbol.equals(reply.symbol()) || !day.toString().equals(reply.day()) || reply.chunk() == null
-				|| reply.chunk() != chunk || reply.chunks() == null || reply.chunks() < 0 || reply.bars() == null) {
-			throw new BacktestDataException("Unexpected reply for " + symbol + " " + day + " chunk " + chunk + ": "
-					+ reply.symbol() + " " + reply.day() + " chunk " + reply.chunk() + "/" + reply.chunks());
-		}
+		return reply;
 	}
 
 	private static OhlcvBar toBar(Bar bar, String symbol) {
@@ -147,7 +136,7 @@ public class ZmqReqRepBacktestAdapter implements BacktestAdapter, AutoCloseable 
 			throw new BacktestDataException("Bar of " + symbol + " is missing a required field");
 		}
 		if (bar.symbol() != null && !bar.symbol().equals(symbol)) {
-			throw new BacktestDataException("Bar of " + bar.symbol() + " in the reply for " + symbol);
+			throw new BacktestDataException("Bar of " + bar.symbol() + " in the pages of " + symbol);
 		}
 		try {
 			return new OhlcvBar(symbol, bar.startTime(), bar.open(), bar.high(), bar.low(), bar.close(), bar.volume());
@@ -159,15 +148,18 @@ public class ZmqReqRepBacktestAdapter implements BacktestAdapter, AutoCloseable 
 
 	@Override
 	public void close() {
-		executor.shutdownNow();
 		context.close();
 	}
 
-	record Request(String day, String symbol, int chunk, int chunkSize) {
+	record StartRequest(String op, List<String> symbols) {
 	}
 
+	record PageRequest(String op, String symbol, String page, int chunk) {
+	}
+
+	@JsonInclude(JsonInclude.Include.NON_NULL)
 	@JsonIgnoreProperties(ignoreUnknown = true)
-	record Reply(String symbol, String day, Integer chunk, Integer chunks, List<Bar> bars, String error) {
+	record Reply(String error, Map<String, String> pages, Integer chunk, Integer chunks, List<Bar> bars, String next) {
 	}
 
 	@JsonIgnoreProperties(ignoreUnknown = true)
