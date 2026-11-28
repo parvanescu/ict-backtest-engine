@@ -21,6 +21,7 @@ public abstract class AggregateRule<I, S extends RuleState> extends RuleInstance
 	private static final Logger log = LoggerFactory.getLogger(AggregateRule.class);
 
 	private final ExecutorService mailbox;
+	private volatile boolean inline;
 	private volatile DayStatus dayStatus = DayStatus.UNKNOWN;
 
 	protected AggregateRule(RuleKey key) {
@@ -30,19 +31,35 @@ public abstract class AggregateRule<I, S extends RuleState> extends RuleInstance
 
 	/** Queues an event for processing on the rule's thread. Events arriving after close are dropped. */
 	public void enqueue(I event) {
+		if (inline) {
+			runSafely(event);
+			return;
+		}
 		try {
-			mailbox.execute(() -> {
-				try {
-					onEvent(event);
-				}
-				catch (RuntimeException ex) {
-					log.error("Rule {} failed on {}", key(), event, ex);
-				}
-			});
+			mailbox.execute(() -> runSafely(event));
 		}
 		catch (RejectedExecutionException closed) {
 			log.debug("Rule {} is closed, dropped {}", key(), event);
 		}
+	}
+
+	private void runSafely(I event) {
+		try {
+			onEvent(event);
+		}
+		catch (RuntimeException ex) {
+			log.error("Rule {} failed on {}", key(), event, ex);
+		}
+	}
+
+	/**
+	 * Switches to processing each event on the calling thread, before it returns. Used by the backtest, where one
+	 * thread feeds the rules: a bar is fully processed before the next is published, so there is no queue and the
+	 * order is deterministic. Must be called before the first event.
+	 */
+	void runInline() {
+		inline = true;
+		mailbox.shutdown();
 	}
 
 	@Override

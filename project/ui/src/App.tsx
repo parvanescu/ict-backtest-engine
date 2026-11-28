@@ -1,7 +1,8 @@
-import { Alert, AppShell, Badge, Group, SimpleGrid, Stack, Text, Title } from '@mantine/core';
+import { Alert, AppShell, Badge, Group, SegmentedControl, SimpleGrid, Stack, Text, Title } from '@mantine/core';
 import { useState } from 'react';
 import { resetData } from './api/history';
 import { useConnection } from './api/StompProvider';
+import { BacktestScreen } from './components/BacktestScreen';
 import { ControlPanel } from './components/ControlPanel';
 import { InstrumentPanel } from './components/InstrumentPanel';
 import { useSignals } from './hooks/useSignals';
@@ -19,6 +20,8 @@ const CONNECTION_BADGE = {
 
 export function App() {
   const { status } = useConnection();
+  // The live rule keeps running while the backtest screen is shown, so it still judges the day.
+  const [view, setView] = useState<'live' | 'backtest'>('live');
   const [instruments, setInstruments] = useState(DEFAULT_INSTRUMENTS);
   // On by default: the rule must be running before 09:45 New York to judge the day.
   const [running, setRunning] = useState(true);
@@ -41,7 +44,12 @@ export function App() {
   const connection = CONNECTION_BADGE[status];
 
   return (
-    <AppShell header={{ height: 52 }} navbar={{ width: 260, breakpoint: 'sm' }} footer={{ height: 30 }} padding="sm">
+    <AppShell
+      header={{ height: 52 }}
+      navbar={view === 'live' ? { width: 260, breakpoint: 'sm' } : undefined}
+      footer={{ height: 30 }}
+      padding="sm"
+    >
       <AppShell.Header style={{ background: COLORS.panel }}>
         <Group h="100%" px="md" justify="space-between">
           <Group gap="xs">
@@ -52,26 +60,38 @@ export function App() {
               Quarterly theory rules
             </Text>
           </Group>
+          <SegmentedControl
+            size="xs"
+            value={view}
+            onChange={(value) => setView(value as 'live' | 'backtest')}
+            data={[
+              { value: 'live', label: 'Live' },
+              { value: 'backtest', label: 'Backtest' },
+            ]}
+          />
           <Badge color={connection.color} variant="dot">
             {connection.label}
           </Badge>
         </Group>
       </AppShell.Header>
 
-      <AppShell.Navbar p="md" style={{ background: COLORS.panel }}>
-        <ControlPanel
-          instruments={instruments}
-          onInstruments={setInstruments}
-          ruleKey={ruleKey}
-          running={running}
-          onRunning={setRunning}
-          dayStatus={dayStatus}
-          onReset={reset}
-        />
-      </AppShell.Navbar>
+      {view === 'live' && (
+        <AppShell.Navbar p="md" style={{ background: COLORS.panel }}>
+          <ControlPanel
+            instruments={instruments}
+            onInstruments={setInstruments}
+            ruleKey={ruleKey}
+            running={running}
+            onRunning={setRunning}
+            dayStatus={dayStatus}
+            onReset={reset}
+          />
+        </AppShell.Navbar>
+      )}
 
       <AppShell.Main style={{ background: COLORS.background }}>
-        <Stack gap="sm">
+        {view === 'backtest' && <BacktestScreen />}
+        <Stack gap="sm" display={view === 'live' ? undefined : 'none'}>
           {error && (
             <Alert color="red" variant="light" title="Rule rejected">
               {error}

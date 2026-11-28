@@ -7,6 +7,12 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
 import com.alert_service.api.ApiProperties;
+import com.alert_service.backtest.BacktestAdapter;
+import com.alert_service.backtest.BacktestProperties;
+import com.alert_service.backtest.BacktestResultStore;
+import com.alert_service.backtest.InMemoryBacktestResultStore;
+import com.alert_service.backtest.ZmqReqRepBacktestAdapter;
+import tools.jackson.databind.json.JsonMapper;
 import com.alert_service.marketdata.MarketDataDecoder;
 import com.alert_service.marketdata.zmq.ProviderManager;
 import com.alert_service.marketdata.zmq.ZmqDataProviderFactory;
@@ -20,7 +26,7 @@ import com.alert_service.timegrid.TimeGrid;
  * Wires the framework-free core: time grid, ZeroMQ providers and the rule registry.
  */
 @Configuration
-@EnableConfigurationProperties({ ZmqProperties.class, ApiProperties.class })
+@EnableConfigurationProperties({ ZmqProperties.class, ApiProperties.class, BacktestProperties.class })
 public class AlertServiceConfiguration {
 
 	@Bean
@@ -36,6 +42,16 @@ public class AlertServiceConfiguration {
 	@Bean
 	ProviderManager providerManager(ZmqDataProviderFactory factory, List<MarketDataDecoder<?>> decoders) {
 		return new ProviderManager(factory, decoders);
+	}
+
+	@Bean
+	BacktestAdapter backtestAdapter(BacktestProperties properties, JsonMapper mapper) {
+		return new ZmqReqRepBacktestAdapter(properties, mapper);
+	}
+
+	@Bean
+	BacktestResultStore backtestResultStore(BacktestProperties properties) {
+		return new InMemoryBacktestResultStore(properties.maxRuns());
 	}
 
 	@Bean

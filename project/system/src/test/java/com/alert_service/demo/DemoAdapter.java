@@ -1,6 +1,7 @@
 package com.alert_service.demo;
 
 import java.nio.charset.StandardCharsets;
+import java.time.LocalDate;
 import java.util.HashSet;
 import java.util.Set;
 
@@ -26,7 +27,10 @@ import com.alert_service.marketdata.OhlcvBar;
  * {@code tcp://127.0.0.1:5556}; {@code tcp://*:5556} to accept other hosts), {@code --control-host} (default
  * {@code 127.0.0.1}), {@code --control-port} (default 5557), {@code --speed} (default speed when {@code --scenario}
  * is given, simulated seconds per real second, default 60), {@code --scenario} (play that scenario as soon as the
- * service is subscribed, without the page).
+ * service is subscribed, without the page), {@code --history-endpoint} (also answer backtest history requests on this
+ * REP endpoint, e.g. {@code tcp://*:5558}; see {@link HistoryServer}), {@code --history-from} and
+ * {@code --history-to} (the weekdays it has data for, default 2026-10-12 to 2027-04-12, six months) and
+ * {@code --history-scenario} (one scenario id for every day; default {@code rotate}: the four take turns by date).
  */
 public final class DemoAdapter {
 
@@ -41,7 +45,28 @@ public final class DemoAdapter {
 		int controlPort = Integer.parseInt(option(args, "--control-port", "5557"));
 		int speed = Integer.parseInt(option(args, "--speed", "60"));
 		String scenario = option(args, "--scenario", null);
+		String historyEndpoint = option(args, "--history-endpoint", null);
+		String historyScenario = option(args, "--history-scenario", "rotate");
+		LocalDate historyFrom = LocalDate.parse(option(args, "--history-from", "2026-10-12"));
+		LocalDate historyTo = LocalDate.parse(option(args, "--history-to", "2027-04-12"));
 		try (ZContext context = new ZContext()) {
+			if (historyEndpoint != null) {
+				Scenario served = historyScenario.equals("rotate") ? null
+						: Scenarios.byId(historyScenario)
+							.orElseThrow(() -> new IllegalArgumentException("Unknown scenario " + historyScenario));
+				HistoryServer history = new HistoryServer(historyEndpoint, historyFrom, historyTo, served);
+				Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+					try {
+						history.close();
+					}
+					catch (InterruptedException ex) {
+						Thread.currentThread().interrupt();
+					}
+				}));
+				System.out.println("History service for backtests on " + history.endpoint() + ": weekdays "
+						+ historyFrom + " to " + historyTo + " (" + (served == null ? "scenarios take turns" : historyScenario)
+						+ "), no data on other days");
+			}
 			ZMQ.Socket socket = context.createSocket(SocketType.XPUB);
 			socket.bind(endpoint);
 			System.out.println("Demo adapter bound on " + endpoint);

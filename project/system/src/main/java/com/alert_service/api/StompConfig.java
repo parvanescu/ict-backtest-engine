@@ -22,6 +22,7 @@ public class StompConfig implements WebSocketMessageBrokerConfigurer {
 	public static final String ENDPOINT = "/ws";
 	public static final String BARS_TOPIC = "/topic/bars/";
 	public static final String SIGNALS_TOPIC = "/topic/signals/";
+	public static final String BACKTESTS_TOPIC = "/topic/backtests/";
 
 	private final ApiProperties properties;
 	private final SubscriptionRouter router;
