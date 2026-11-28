@@ -17,7 +17,7 @@ import com.alert_service.marketdata.OhlcvBar;
 import com.alert_service.timegrid.TimeGrid;
 
 /**
- * Generates a scenario's 1-second bars of ES, NQ, YM and RTY, deterministically (fixed seed), for 2026-10-12 from the
+ * Generates a scenario's 1-second bars of ES, NQ, YM and RTY, deterministically (fixed seed), for 2026-10-12 (or another day, see {@link #play(Scenario, LocalDate, long, BarSink)}) from the
  * start of 3-3-2 (09:22:30 New York) to the end of 3-4-1 (10:52:30), the span in which the Sequence range sweep can
  * trigger. 3-3-3 (09:45:00-10:07:30) builds each instrument's range; during 3-3-4 (10:07:30-10:30:00) prices stay
  * inside their ranges except at the scenario's scripted seconds; before and after they walk freely.
@@ -25,6 +25,7 @@ import com.alert_service.timegrid.TimeGrid;
 public final class ScenarioPlayer {
 
 	static final LocalDate DAY = LocalDate.of(2026, 10, 12);
+	private static final long SEED = 42;
 	static final LocalTime WINDOW_START = LocalTime.of(9, 22, 30);
 	static final LocalTime WINDOW_END = LocalTime.of(10, 52, 30);
 	private static final LocalTime RANGE_START = LocalTime.of(9, 45);
@@ -89,15 +90,29 @@ public final class ScenarioPlayer {
 
 	/** Like {@link #play(Scenario, BarSink)}, also reporting the progress. */
 	public static void play(Scenario scenario, BarSink sink, Progress progress) throws InterruptedException {
-		Random random = new Random(42);
+		play(scenario, DAY, SEED, sink, progress);
+	}
+
+	/**
+	 * Generates the scenario for another trading day. The same day and seed always give the same bars; a different
+	 * seed gives other prices, with the scripted seconds unchanged.
+	 */
+	public static void play(Scenario scenario, LocalDate day, long seed, BarSink sink) throws InterruptedException {
+		play(scenario, day, seed, sink, (time, percent) -> {
+		});
+	}
+
+	private static void play(Scenario scenario, LocalDate day, long seed, BarSink sink, Progress progress)
+			throws InterruptedException {
+		Random random = new Random(seed);
 		Map<String, Walk> walks = new LinkedHashMap<>();
 		INSTRUMENTS.forEach(instrument -> walks.put(instrument.symbol(), new Walk(instrument)));
 		Map<LocalTime, Trigger> triggers = scenario.triggers()
 			.stream()
 			.collect(Collectors.toMap(Trigger::time, Function.identity()));
 
-		Instant start = windowStart();
-		long seconds = windowEnd().getEpochSecond() - start.getEpochSecond();
+		Instant start = at(day, WINDOW_START);
+		long seconds = at(day, WINDOW_END).getEpochSecond() - start.getEpochSecond();
 		for (long s = 0; s < seconds; s++) {
 			Instant time = start.plusSeconds(s);
 			LocalTime ny = time.atZone(TimeGrid.NEW_YORK).toLocalTime();
@@ -179,6 +194,10 @@ public final class ScenarioPlayer {
 	}
 
 	private static Instant at(LocalTime nyTime) {
-		return DAY.atTime(nyTime).atZone(TimeGrid.NEW_YORK).toInstant();
+		return at(DAY, nyTime);
+	}
+
+	private static Instant at(LocalDate day, LocalTime nyTime) {
+		return day.atTime(nyTime).atZone(TimeGrid.NEW_YORK).toInstant();
 	}
 }

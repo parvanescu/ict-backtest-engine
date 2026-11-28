@@ -74,6 +74,20 @@ Example (topic `OHLCV.NQ`):
 }
 ```
 
+## History pull for backtests (REQ/REP)
+
+The principle above (the service never requests data) holds for live data. The **backtest** ([[12_backtest]]) is the one exception: it pulls whole trading days from a **history service** that the deployer runs, the same kind of external component as an MD adapter. The service only knows its endpoint (`alert.backtest.endpoint`); the service still contains no provider.
+
+| Item | Value |
+|------|-------|
+| Socket | The history service binds REP; the service connects REQ, one request in flight per socket, one socket per symbol |
+| Request | JSON `{"day":"2026-10-12","symbol":"ES","chunk":0,"chunkSize":3600}`; `day` is the trading day as the grid labels it (18:00 New York the evening before to 18:00 that day) |
+| Reply | JSON `{"symbol":"ES","day":"2026-10-12","chunk":0,"chunks":24,"bars":[BarEvent,...]}`; `chunks` is the total for that symbol and day, `0` when there is no data |
+| Error | `{"error":"text"}`; the day is marked failed and the run goes on |
+| Bars | The `BarEvent` of this note, in time order within the symbol; `symbol` may be omitted per bar |
+
+A full 24 h day is up to 86,400 bars per symbol, about 13 MB of JSON, hence the chunks; the service reassembles them so rules see one whole-day list per symbol.
+
 ## Open items
 
 Decided: JSON wire format, completed bars only, 1-second bars only (no granularity field), multipart `[topic, json]` with one topic per data type and symbol.

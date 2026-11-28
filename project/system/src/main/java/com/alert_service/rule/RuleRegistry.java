@@ -24,11 +24,22 @@ public class RuleRegistry {
 	private final Map<String, BasicRuleFactory> basicFactories;
 	private final Map<String, AggregateRuleFactory> aggregateFactories;
 	private final ProviderManager providers;
+	private final boolean inline;
 	private final Map<RuleKey, BasicRule<?, ?>> basics = new HashMap<>();
 	private final Map<RuleKey, AggregateRule<?, ?>> aggregates = new HashMap<>();
 
 	public RuleRegistry(List<BasicRuleFactory> basicFactories, List<AggregateRuleFactory> aggregateFactories,
 			ProviderManager providers) {
+		this(basicFactories, aggregateFactories, providers, false);
+	}
+
+	/**
+	 * @param inline true to run every aggregate on the thread that feeds it (backtest); false for each aggregate
+	 *               to own a queue and a thread (live)
+	 */
+	public RuleRegistry(List<BasicRuleFactory> basicFactories, List<AggregateRuleFactory> aggregateFactories,
+			ProviderManager providers, boolean inline) {
+		this.inline = inline;
 		this.basicFactories = basicFactories.stream()
 			.collect(Collectors.toUnmodifiableMap(f -> f.descriptor().type(), f -> f));
 		this.aggregateFactories = aggregateFactories.stream()
@@ -95,6 +106,9 @@ public class RuleRegistry {
 			throw new IllegalArgumentException("Unknown rule " + key.type());
 		}
 		AggregateRule<?, ?> aggregate = factory.create(key, key.symbols());
+		if (inline) {
+			aggregate.runInline();
+		}
 		try {
 			for (String symbol : key.symbols()) {
 				BasicRule<?, ?> basic = basicFor(RuleKey.of(factory.descriptor().basicRuleType(), symbol), symbol);

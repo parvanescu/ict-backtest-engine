@@ -4,3 +4,4 @@ export const WS_URL: string = import.meta.env.VITE_ALERT_SERVICE_WS ?? 'ws://127
 
 export const BARS_TOPIC = '/topic/bars/';
 export const SIGNALS_TOPIC = '/topic/signals/';
+export const BACKTESTS_TOPIC = '/topic/backtests/';

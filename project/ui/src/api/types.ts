@@ -57,3 +57,53 @@ export interface SignalHistory {
   tradingDay: string | null;
   signals: Signal[];
 }
+
+export type BacktestDayStatus = 'PENDING' | 'RUNNING' | 'DONE' | 'NO_DATA' | 'FAILED' | 'SKIPPED';
+export type BacktestRunStatus = 'RUNNING' | 'DONE' | 'CANCELLED' | 'FAILED';
+
+/** The parent row of a backtested day. */
+export interface BacktestDay {
+  /** Trading day, ISO date. */
+  day: string;
+  status: BacktestDayStatus;
+  /** Bars processed per symbol. */
+  bars: Record<string, number>;
+  signals: number;
+  reports: number;
+  /** Signals per rule key. */
+  byRule: Record<string, number>;
+  /** ISO-8601 UTC time of the bar behind the first signal. */
+  firstSignal?: string;
+  durationMs: number;
+  error?: string;
+}
+
+export interface BacktestConfig {
+  from: string;
+  to: string;
+  symbols: string[];
+  rules: string[];
+}
+
+export interface BacktestRun {
+  runId: string;
+  config: BacktestConfig;
+  status: BacktestRunStatus;
+  startedAt: string;
+  finishedAt?: string;
+  error?: string;
+  days: BacktestDay[];
+}
+
+/** A message on /topic/backtests/{runId}: a changed day, the new run status, or both. */
+export interface BacktestEvent {
+  runId: string;
+  status?: BacktestRunStatus;
+  error?: string;
+  day?: BacktestDay;
+}
+
+export interface BacktestCatalog {
+  available: boolean;
+  rules: { type: string; minSymbols: number }[];
+}

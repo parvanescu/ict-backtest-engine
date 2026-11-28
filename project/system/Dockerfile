@@ -19,7 +19,7 @@ RUN groupadd --system app && useradd --system --gid app --no-create-home app
 WORKDIR /app
 COPY --from=demo-build /workspace/build/demo-adapter/lib lib
 USER app
-EXPOSE 5556 5557
+EXPOSE 5556 5557 5558
 ENTRYPOINT ["java", "-cp", "/app/lib:/app/lib/*", "com.alert_service.demo.DemoAdapter"]
 CMD ["--endpoint", "tcp://*:5556"]
 

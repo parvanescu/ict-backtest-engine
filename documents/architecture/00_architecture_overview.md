@@ -27,6 +27,7 @@ How the Java service is built. The business side (what the quarterly theory is, 
 | `BarFeedService`, `BarStore` | Live 1-second bars and today's bars for charts | [[10_live_bars]] |
 | Open questions | What is still undecided | [[08_architecture_open_questions]] |
 | Build and run | Gradle, configuration, Docker | [[09_build_and_run]] |
+| `BacktestRunService`, `DayFeeder` | Replays historical trading days through the same rules, fed by a history service over REQ/REP | [[12_backtest]] |
 | UI | React app in `project/ui`: chart of the four OHLC lines with signal markers | [[11_ui]] |
 
 ## Event flow
