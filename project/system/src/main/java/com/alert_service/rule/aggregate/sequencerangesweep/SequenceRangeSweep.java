@@ -1,5 +1,6 @@
 package com.alert_service.rule.aggregate.sequencerangesweep;
 
+import java.time.Instant;
 import java.time.LocalDate;
 import java.util.Comparator;
 import java.util.Deque;
@@ -8,6 +9,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import com.alert_service.closing.TrackedSetup;
 import com.alert_service.rule.AggregateRule;
 import com.alert_service.rule.AggregateRuleDescriptor;
 import com.alert_service.rule.DayStatus;
@@ -21,6 +23,7 @@ import com.alert_service.rule.basic.rangebreak.RangeBreakEvent.RangeCaptured;
 import com.alert_service.rule.basic.rangebreak.RangeBreakEvent.RangeUnavailable;
 import com.alert_service.rule.basic.rangebreak.RangeBreakEvent.WindowClosed;
 import com.alert_service.rule.basic.rangebreak.RangeBreakWatch;
+import com.alert_service.timegrid.TimeGrid;
 
 /**
  * When one instrument X breaks its 3-3-3 high or low during 3-3-4, every other instrument Y whose bar at the same
@@ -51,11 +54,20 @@ public final class SequenceRangeSweep extends AggregateRule<RangeBreakEvent, Seq
 
 	static final int RECENT_BARS = 64;
 
+	/** Blocks after the watch block at which a followed alert ends: the end of 3-4-1. */
+	static final int FOLLOW_BLOCKS = 2;
+
 	private final List<String> symbols;
+	private final TimeGrid grid;
 
 	public SequenceRangeSweep(RuleKey key) {
+		this(key, TimeGrid.cme());
+	}
+
+	public SequenceRangeSweep(RuleKey key, TimeGrid grid) {
 		super(key);
 		this.symbols = key.symbols();
+		this.grid = grid;
 	}
 
 	@Override
@@ -210,7 +222,18 @@ public final class SequenceRangeSweep extends AggregateRule<RangeBreakEvent, Seq
 		target.put("H", range.high());
 		target.put("L", range.low());
 		target.put("M", range.mean());
-		emit(RuleResult.report(key(), qualifies ? RANGE_SWEEP_EVENT : RANGE_SWEEP_NO_EVENT, RangeBreakWatch.LEVEL,
-				List.of(check.target()), check.second(), Map.of("trigger", trigger, "target", target)));
+		RuleResult result = RuleResult.report(key(), qualifies ? RANGE_SWEEP_EVENT : RANGE_SWEEP_NO_EVENT,
+				RangeBreakWatch.LEVEL, List.of(check.target()), check.second(),
+				Map.of("trigger", trigger, "target", target));
+		emit(qualifies ? result.following(setupOf(check, bar, range)) : result);
+	}
+
+	/** What a qualified target is followed with: its range edges, its price in the check second, the end of 3-4-1. */
+	private TrackedSetup setupOf(PendingCheck check, BarPositioned bar, RangeCaptured range) {
+		Instant end = grid.position(check.second()).blockStart(RangeBreakWatch.LEVEL, RangeBreakWatch.WATCH_BLOCK + FOLLOW_BLOCKS);
+		boolean low = check.side() == Side.LOW;
+		return new TrackedSetup(key().type(), key().toString(), check.target(),
+				low ? TrackedSetup.Side.LOW : TrackedSetup.Side.HIGH, low ? bar.low() : bar.high(), check.second(),
+				Map.of(TrackedSetup.LOW_LEVEL, range.low(), TrackedSetup.HIGH_LEVEL, range.high()), end);
 	}
 }

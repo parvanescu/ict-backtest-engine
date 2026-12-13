@@ -54,12 +54,21 @@ Live aggregate rules own a queue and a thread (providers call them from several 
 
 `BacktestResultStore` keeps, per run, the `DayResult` rows and the signals of each day (the same `Signal` records live uses, numbered per run). In memory only for now, at most `alert.backtest.max-runs` runs; the interface is the place to add a database. Results are lost on restart.
 
+## Closing alerts
+
+A run can follow its alerts after they fire. The request's optional `closing` is `{type, params}`; the catalog lists the types.
+
+- A rule result may carry a `TrackedSetup` (instrument, side, reference price, named levels `L` and `H`, end time). The sweep rule attaches one to each `RANGE_SWEEP_EVENT`: the target's bar price in the check second, its range `L` and `H`, and the end of 3-4-1 (10:52:30 New York) as end time.
+- `OpenAlertBook` (framework-free, one per run) keeps the open setups and checks every later bar of their instrument, in bar-time order, with the chosen `ClosingStrategy` (built by a `ClosingStrategyFactory` from the params). Bars just before the setup arrived are replayed. A strategy is one class plus one factory.
+- `RANGE_LEVELS`: for a `LOW` side, `LEVEL_BROKEN` when a bar's low is below `L` and `LEVEL_REACHED` when its high is above `H`; `HIGH` mirrors. A bar past both counts as broken. `WINDOW_ENDED` on the first bar at or after the end time, with the last close; `DATA_ENDED` if the day's bars run out first. `brokenPoints` and `reachedPoints` replace an edge with points from the reference price.
+- Each outcome is a `REPORT` signal of the day (scope: the instrument) with the side, reference price, level and price; no order or position wording.
+
 ## API
 
 | Call | Use |
 |------|-----|
-| `GET /api/backtests/catalog` | `{available, rules:[{type, minSymbols}]}` for the settings dialog |
-| `POST /api/backtests` | Start a run with `{symbols, rules}` |
+| `GET /api/backtests/catalog` | `{available, rules:[{type, minSymbols}], closing:[{type, description}]}` for the settings dialog |
+| `POST /api/backtests` | Start a run with `{symbols, rules, closing?}` |
 | `GET /api/backtests`, `GET /api/backtests/{runId}` | List runs; one run with its day rows so far (use it to catch up after subscribing) |
 | `DELETE /api/backtests/{runId}` | Cancel |
 | `GET /api/backtests/{runId}/days/{day}/signals` | The alerts of a day, for the detail row |

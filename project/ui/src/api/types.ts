@@ -80,9 +80,16 @@ export interface BacktestDay {
   error?: string;
 }
 
+export interface BacktestClosing {
+  type: string;
+  params: Record<string, number>;
+}
+
 export interface BacktestConfig {
   symbols: string[];
   rules: string[];
+  /** How fired alerts are followed; absent to leave them as they are. */
+  closing?: BacktestClosing;
 }
 
 export interface BacktestRun {
@@ -106,4 +113,5 @@ export interface BacktestEvent {
 export interface BacktestCatalog {
   available: boolean;
   rules: { type: string; minSymbols: number }[];
+  closing: { type: string; description: string }[];
 }

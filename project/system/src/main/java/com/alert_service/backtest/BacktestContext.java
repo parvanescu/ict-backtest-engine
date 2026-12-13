@@ -5,6 +5,8 @@ import java.util.List;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
+import com.alert_service.closing.ClosingOutcome;
+import com.alert_service.closing.OpenAlertBook;
 import com.alert_service.event.Subscription;
 import com.alert_service.marketdata.MarketDataDecoder;
 import com.alert_service.marketdata.OhlcvBar;
@@ -27,6 +29,9 @@ final class BacktestContext implements AutoCloseable {
 	private final BacktestDataProviderFactory providers = new BacktestDataProviderFactory();
 	private final RuleRegistry registry;
 	private final List<Subscription> subscriptions = new ArrayList<>();
+	private OpenAlertBook book;
+	private Consumer<RuleResult> outcomes = result -> {
+	};
 
 	BacktestContext(List<BasicRuleFactory> basicRules, List<AggregateRuleFactory> aggregateRules,
 			List<MarketDataDecoder<?>> decoders) {
@@ -42,6 +47,30 @@ final class BacktestContext implements AutoCloseable {
 		subscriptions.add(registry.subscribe(key, SUBSCRIBER_ID, sink::accept).subscription());
 	}
 
+	/** Follows fired alerts with {@code book}; how they ended goes to {@code sink} on the feeding thread. */
+	void follow(OpenAlertBook book, Consumer<RuleResult> sink) {
+		this.book = book;
+		this.outcomes = sink;
+	}
+
+	/** Starts following the setup of a result, if it has one and the run follows alerts. */
+	void track(RuleResult result) {
+		if (book != null && result.setup() != null) {
+			book.add(result.setup()).forEach(this::ended);
+		}
+	}
+
+	/** The day's bars ran out: ends every alert still open. */
+	void endDay() {
+		if (book != null) {
+			book.drain().forEach(this::ended);
+		}
+	}
+
+	private void ended(ClosingOutcome outcome) {
+		outcomes.accept(outcome.toResult());
+	}
+
 	/** Publishes a day in time order; the rules keep their state, and reset it themselves on a new trading day. */
 	long feed(DayBatch batch, BooleanSupplier cancelled) {
 		return DayFeeder.feed(batch, this::publish, cancelled);
@@ -49,6 +78,9 @@ final class BacktestContext implements AutoCloseable {
 
 	private void publish(OhlcvBar bar) {
 		providers.publish(bar);
+		if (book != null) {
+			book.onBar(bar).forEach(this::ended);
+		}
 	}
 
 	@Override

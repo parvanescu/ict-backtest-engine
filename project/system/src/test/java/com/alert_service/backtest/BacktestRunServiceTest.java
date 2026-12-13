@@ -25,6 +25,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 import com.alert_service.demo.Scenario;
 import com.alert_service.demo.ScenarioPlayer;
 import com.alert_service.demo.Scenarios;
+import com.alert_service.closing.RangeLevelStrategyFactory;
 import com.alert_service.marketdata.OhlcvBar;
 import com.alert_service.marketdata.OhlcvJsonDecoder;
 import com.alert_service.rule.aggregate.sequencerangesweep.SequenceRangeSweepFactory;
@@ -64,7 +65,7 @@ class BacktestRunServiceTest {
 	private BacktestRunService service(BacktestAdapter adapter) {
 		BacktestRunService service = new BacktestRunService(List.of(new RangeBreakWatchFactory(TimeGrid.cme())),
 				List.of(new SequenceRangeSweepFactory()), List.of(new OhlcvJsonDecoder(JsonMapper.builder().build())),
-				adapter, new InMemoryBacktestResultStore(5), events::add, TimeGrid.cme());
+				List.of(new RangeLevelStrategyFactory()), adapter, new InMemoryBacktestResultStore(5), events::add, TimeGrid.cme());
 		services.add(service);
 		return service;
 	}
@@ -143,6 +144,24 @@ class BacktestRunServiceTest {
 		assertThat(events.stream().filter(e -> e.day() != null).map(e -> e.day().status()))
 			.containsExactly(DayStatus.RUNNING, DayStatus.DONE);
 		assertThat(events).extracting(BacktestEvent::status).contains(RunStatus.DONE);
+	}
+
+	@Test
+	void everyQualifiedAlertGetsAResolutionWhenAClosingStrategyIsChosen() throws Exception {
+		BacktestRunService service = service(provider(Map.of(MON, Scenarios.ALL.getFirst()), List.of()));
+		BacktestConfig config = new BacktestConfig(SYMBOLS, List.of("SEQUENCE_RANGE_SWEEP"),
+				new BacktestConfig.Closing("RANGE_LEVELS", Map.of()));
+
+		BacktestRun run = await(service, service.start(config).runId());
+
+		List<Signal> signals = service.signals(run.runId(), MON).orElseThrow();
+		Set<String> resolutions = new TreeSet<>(Set.of("LEVEL_BROKEN", "LEVEL_REACHED", "WINDOW_ENDED", "DATA_ENDED"));
+		long events = signals.stream().filter(s -> "RANGE_SWEEP_EVENT".equals(s.code())).count();
+		long resolved = signals.stream().filter(s -> resolutions.contains(s.code())).count();
+		assertThat(events).isPositive();
+		assertThat(resolved).isEqualTo(events);
+		assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> service.start(
+				new BacktestConfig(SYMBOLS, List.of("SEQUENCE_RANGE_SWEEP"), new BacktestConfig.Closing("NOPE", null))));
 	}
 
 	@Test

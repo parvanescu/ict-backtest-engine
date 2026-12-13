@@ -148,6 +148,6 @@ Things to settle if this is pursued:
 - The trigger is only the break of an extremity by `X`. `X`'s own price is not compared with its own mean, and `X` gets no event for this trigger.
 - The event carries the side that was broken (`LOW` or `HIGH`) as a fact, and no direction or recommendation.
 - "Same second": the 1s bar with the same start time as `X`'s breaking bar. If an instrument has no bar in that second (no trades), its latest known bar is used (alternative: it does not qualify).
-- The event carries no entry price; it states the second and the evidence. Should it include a price reference?
+- The event carries no price reference of its own. In a backtest, the target's bar low or high of the check second is used as the reference price to follow the event ([[12_backtest]], Closing alerts).
 - Repeated events: a target can qualify again at a later trigger. Currently assumed: **one event per target instrument per day** (the first time it qualifies). Alternative: allow repeats.
 - Instruments breaking in both directions at different seconds: each trigger is evaluated on its own.

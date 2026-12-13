@@ -18,11 +18,14 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.stream.Collectors;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
+import com.alert_service.closing.ClosingStrategyFactory;
+import com.alert_service.closing.OpenAlertBook;
 import com.alert_service.marketdata.MarketDataDecoder;
 import com.alert_service.rule.AggregateRuleFactory;
 import com.alert_service.rule.BasicRuleFactory;
@@ -50,9 +53,14 @@ public class BacktestRunService implements AutoCloseable {
 	public record RuleInfo(String type, int minSymbols) {
 	}
 
+	/** A closing strategy a user can pick. */
+	public record ClosingInfo(String type, String description) {
+	}
+
 	private final List<BasicRuleFactory> basicRules;
 	private final List<AggregateRuleFactory> aggregateRules;
 	private final List<MarketDataDecoder<?>> decoders;
+	private final Map<String, ClosingStrategyFactory> closing;
 	private final BacktestAdapter adapter;
 	private final BacktestResultStore store;
 	private final BacktestPublisher publisher;
@@ -61,11 +69,12 @@ public class BacktestRunService implements AutoCloseable {
 	private final ExecutorService fetches = Executors.newVirtualThreadPerTaskExecutor();
 
 	public BacktestRunService(List<BasicRuleFactory> basicRules, List<AggregateRuleFactory> aggregateRules,
-			List<MarketDataDecoder<?>> decoders, BacktestAdapter adapter, BacktestResultStore store,
+			List<MarketDataDecoder<?>> decoders, List<ClosingStrategyFactory> closing, BacktestAdapter adapter, BacktestResultStore store,
 			BacktestPublisher publisher, TimeGrid grid) {
 		this.basicRules = basicRules;
 		this.aggregateRules = aggregateRules;
 		this.decoders = decoders;
+		this.closing = closing.stream().collect(Collectors.toUnmodifiableMap(ClosingStrategyFactory::type, f -> f));
 		this.adapter = adapter;
 		this.store = store;
 		this.publisher = publisher;
@@ -81,6 +90,14 @@ public class BacktestRunService implements AutoCloseable {
 		return aggregateRules.stream()
 			.map(f -> new RuleInfo(f.descriptor().type(), f.descriptor().minSymbols()))
 			.sorted(Comparator.comparing(RuleInfo::type))
+			.toList();
+	}
+
+	/** The closing strategies that can be picked. */
+	public List<ClosingInfo> closingStrategies() {
+		return closing.values().stream()
+			.map(f -> new ClosingInfo(f.type(), f.description()))
+			.sorted(Comparator.comparing(ClosingInfo::type))
 			.toList();
 	}
 
@@ -113,8 +130,16 @@ public class BacktestRunService implements AutoCloseable {
 		List<String> rules = List.copyOf(new LinkedHashSet<>(config.rules()));
 
 		BacktestContext context = new BacktestContext(basicRules, aggregateRules, decoders);
-		Run run = new Run(UUID.randomUUID().toString(), new BacktestConfig(symbols, rules), context);
+		Run run = new Run(UUID.randomUUID().toString(), new BacktestConfig(symbols, rules, config.closing()), context);
 		try {
+			if (config.closing() != null) {
+				ClosingStrategyFactory factory = closing.get(config.closing().type());
+				if (factory == null) {
+					throw new IllegalArgumentException(
+							"Unknown closing strategy " + config.closing().type() + ", known: " + closing.keySet());
+				}
+				context.follow(new OpenAlertBook(factory.create(config.closing().params())), run::onResult);
+			}
 			for (String type : rules) {
 				RuleKey key = context.registry().keyFor(type, symbols);
 				context.attach(key, run::onResult);
@@ -218,6 +243,7 @@ public class BacktestRunService implements AutoCloseable {
 			record(run, DayResult.failed(day, bars, missing, ex.getMessage()), run.daySignals);
 			return;
 		}
+		run.context.endDay();
 		long millis = Duration.ofNanos(System.nanoTime() - started).toMillis();
 		DayStatus status = run.cancelled.get() ? DayStatus.CANCELLED : DayStatus.DONE;
 		record(run, new DayResult(day, status, bars, run.daySignals.size(), run.dayReports,
@@ -271,6 +297,7 @@ public class BacktestRunService implements AutoCloseable {
 		}
 
 		private void onResult(RuleResult result) {
+			context.track(result);
 			Signal signal = Signal.of(nextSignalId++, result);
 			daySignals.add(signal);
 			dayByRule.merge(signal.ruleKey(), 1, Integer::sum);
