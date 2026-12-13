@@ -15,6 +15,7 @@ import com.alert_service.rule.AggregateRuleDescriptor;
 import com.alert_service.rule.DayStatus;
 import com.alert_service.rule.RuleKey;
 import com.alert_service.rule.RuleResult;
+import com.alert_service.rule.WatchSchedule;
 import com.alert_service.rule.aggregate.sequencerangesweep.SequenceRangeSweepState.PendingCheck;
 import com.alert_service.rule.aggregate.sequencerangesweep.SequenceRangeSweepState.Side;
 import com.alert_service.rule.basic.rangebreak.RangeBreakEvent;
@@ -54,18 +55,20 @@ public final class SequenceRangeSweep extends AggregateRule<RangeBreakEvent, Seq
 
 	static final int RECENT_BARS = 64;
 
-	/** Blocks after the watch block at which a followed alert ends: the end of 3-4-1. */
+	/** Blocks after the watch block at which a followed alert ends: the end of the quarter after it (3-4-1 by default). */
 	static final int FOLLOW_BLOCKS = 2;
 
 	private final List<String> symbols;
 	private final TimeGrid grid;
+	private final WatchSchedule schedule;
 
 	public SequenceRangeSweep(RuleKey key) {
-		this(key, TimeGrid.cme());
+		this(key, TimeGrid.cme(), WatchSchedule.DEFAULT);
 	}
 
-	public SequenceRangeSweep(RuleKey key, TimeGrid grid) {
+	public SequenceRangeSweep(RuleKey key, TimeGrid grid, WatchSchedule schedule) {
 		super(key);
+		this.schedule = schedule;
 		this.symbols = key.symbols();
 		this.grid = grid;
 	}
@@ -230,7 +233,8 @@ public final class SequenceRangeSweep extends AggregateRule<RangeBreakEvent, Seq
 
 	/** What a qualified target is followed with: its range edges, its price in the check second, the end of 3-4-1. */
 	private TrackedSetup setupOf(PendingCheck check, BarPositioned bar, RangeCaptured range) {
-		Instant end = grid.position(check.second()).blockStart(RangeBreakWatch.LEVEL, RangeBreakWatch.WATCH_BLOCK + FOLLOW_BLOCKS);
+		Instant end = grid.position(check.second()).blockStart(RangeBreakWatch.LEVEL,
+				schedule.windowOn(check.trigger().tradingDay()).watchBlock() + FOLLOW_BLOCKS);
 		boolean low = check.side() == Side.LOW;
 		return new TrackedSetup(key().type(), key().toString(), check.target(),
 				low ? TrackedSetup.Side.LOW : TrackedSetup.Side.HIGH, low ? bar.low() : bar.high(), check.second(),

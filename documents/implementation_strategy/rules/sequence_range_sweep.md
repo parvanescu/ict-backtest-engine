@@ -122,6 +122,10 @@ The watch in 3-3-4 runs on 1-second bars, the only bar size the service receives
 
 How the service implements this rule: [[06_sequence_range_sweep_design]].
 
+## Other quarters of 3-3 (backtest)
+
+A backtest can move capture and watch one or two quarters earlier for a weekday: 3-3-2 captured and 3-3-3 watched, or 3-3-1 and 3-3-2. Everything else is the same; the window is set per day of the week ([[12_backtest]]).
+
 ## Possible extension: other intervals
 
 The same sequence (range of one quarter, then a sweep check in the next one) might also be used at **lower intervals**, from the 90-min level down to roughly the 5-min level. This is only a note; it is not designed or decided.

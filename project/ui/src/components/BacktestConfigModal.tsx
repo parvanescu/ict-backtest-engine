@@ -1,9 +1,11 @@
-import { Alert, Button, Group, Loader, Modal, MultiSelect, NumberInput, Select, Stack, Tabs, TagsInput, Text } from '@mantine/core';
+import { Alert, Button, Group, Loader, Modal, MultiSelect, NumberInput, Select, SegmentedControl, Stack, Tabs, TagsInput, Text } from '@mantine/core';
 import { useEffect, useState } from 'react';
 import { fetchCatalog } from '../api/backtest';
 import type { BacktestCatalog, BacktestConfig } from '../api/types';
 
 const DEFAULT_SYMBOLS = ['ES', 'NQ', 'YM', 'RTY'];
+const DEFAULT_WINDOW = '3-4';
+const WEEKDAYS = ['MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY'];
 
 interface Props {
   opened: boolean;
@@ -18,6 +20,7 @@ export function BacktestConfigModal({ opened, onClose, onApply }: Props) {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [symbols, setSymbols] = useState(DEFAULT_SYMBOLS);
   const [rules, setRules] = useState<string[]>([]);
+  const [windows, setWindows] = useState<Record<string, string>>({});
   const [closing, setClosing] = useState<string | null>(null);
   const [brokenPoints, setBrokenPoints] = useState<number | string>('');
   const [reachedPoints, setReachedPoints] = useState<number | string>('');
@@ -62,7 +65,7 @@ export function BacktestConfigModal({ opened, onClose, onApply }: Props) {
       if (typeof reachedPoints === 'number') {
         params.reachedPoints = reachedPoints;
       }
-      await onApply({ symbols, rules, ...(closing ? { closing: { type: closing, params } } : {}) });
+      await onApply({ symbols, rules, windows, ...(closing ? { closing: { type: closing, params } } : {}) });
       onClose();
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : String(failure));
@@ -92,6 +95,7 @@ export function BacktestConfigModal({ opened, onClose, onApply }: Props) {
         <Tabs defaultValue="run">
           <Tabs.List>
             <Tabs.Tab value="run">Run</Tabs.Tab>
+            <Tabs.Tab value="windows">Windows</Tabs.Tab>
             <Tabs.Tab value="closing">Closing</Tabs.Tab>
           </Tabs.List>
           <Tabs.Panel value="run" pt="sm">
@@ -109,6 +113,27 @@ export function BacktestConfigModal({ opened, onClose, onApply }: Props) {
                   onChange={setRules}
                   placeholder="Pick rules"
                 />
+            </Stack>
+          </Tabs.Panel>
+          <Tabs.Panel value="windows" pt="sm">
+            <Stack gap="xs">
+              <Text size="xs" c="dimmed">
+                Per trading day of the week: the first quarter of 3-3 captures the range, the second is checked against it.
+                3-4 is 3-3-3 then 3-3-4; 2-3 is 3-3-2 then 3-3-3; 1-2 is 3-3-1 then 3-3-2.
+              </Text>
+              {WEEKDAYS.map((day) => (
+                <Group key={day} justify="space-between">
+                  <Text size="sm" w={100}>
+                    {day.charAt(0) + day.slice(1).toLowerCase()}
+                  </Text>
+                  <SegmentedControl
+                    size="xs"
+                    data={catalog?.windows ?? [DEFAULT_WINDOW]}
+                    value={windows[day] ?? DEFAULT_WINDOW}
+                    onChange={(label) => setWindows((current) => ({ ...current, [day]: label }))}
+                  />
+                </Group>
+              ))}
             </Stack>
           </Tabs.Panel>
           <Tabs.Panel value="closing" pt="sm">

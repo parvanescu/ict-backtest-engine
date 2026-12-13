@@ -90,6 +90,8 @@ export interface BacktestConfig {
   rules: string[];
   /** How fired alerts are followed; absent to leave them as they are. */
   closing?: BacktestClosing;
+  /** Weekday name (MONDAY...) to the quarters its range watch uses; a missing day uses 3-4. */
+  windows?: Record<string, string>;
 }
 
 export interface BacktestRun {
@@ -114,4 +116,6 @@ export interface BacktestCatalog {
   available: boolean;
   rules: { type: string; minSymbols: number }[];
   closing: { type: string; description: string }[];
+  /** Window labels a day can use, e.g. 1-2, 2-3, 3-4. */
+  windows: string[];
 }

@@ -54,6 +54,10 @@ Live aggregate rules own a queue and a thread (providers call them from several 
 
 `BacktestResultStore` keeps, per run, the `DayResult` rows and the signals of each day (the same `Signal` records live uses, numbered per run). In memory only for now, at most `alert.backtest.max-runs` runs; the interface is the place to add a database. Results are lost on restart.
 
+## Sweep window per weekday
+
+The sweep captures a range in one quarter of 3-3 and watches the next. Default `3-4`: 3-3-3 captured, 3-3-4 watched. `2-3` is 3-3-2 then 3-3-3, `1-2` is 3-3-1 then 3-3-2. The run request's `windows` maps a weekday of the trading day (`MONDAY`...) to one of them; a missing day uses `3-4`, and the catalog lists the choices. `WatchSchedule` (framework-free) holds the choice; the factories that implement `WatchScheduled` are rebuilt with it for the run, so live rules keep `3-4`. The late-start check follows the day's capture quarter (the first bar must start before it), and a followed alert ends at the end of the quarter after the watched one.
+
 ## Closing alerts
 
 A run can follow its alerts after they fire. The request's optional `closing` is `{type, params}`; the catalog lists the types.
@@ -67,8 +71,8 @@ A run can follow its alerts after they fire. The request's optional `closing` is
 
 | Call | Use |
 |------|-----|
-| `GET /api/backtests/catalog` | `{available, rules:[{type, minSymbols}], closing:[{type, description}]}` for the settings dialog |
-| `POST /api/backtests` | Start a run with `{symbols, rules, closing?}` |
+| `GET /api/backtests/catalog` | `{available, rules:[{type, minSymbols}], closing:[{type, description}], windows:["1-2","2-3","3-4"]}` for the settings dialog |
+| `POST /api/backtests` | Start a run with `{symbols, rules, closing?, windows?}` |
 | `GET /api/backtests`, `GET /api/backtests/{runId}` | List runs; one run with its day rows so far (use it to catch up after subscribing) |
 | `DELETE /api/backtests/{runId}` | Cancel |
 | `GET /api/backtests/{runId}/days/{day}/signals` | The alerts of a day, for the detail row |

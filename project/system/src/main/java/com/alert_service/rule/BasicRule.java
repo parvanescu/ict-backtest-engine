@@ -1,5 +1,6 @@
 package com.alert_service.rule;
 
+import java.time.Instant;
 import java.time.LocalDate;
 
 import com.alert_service.event.Listener;
@@ -36,8 +37,7 @@ public abstract class BasicRule<O, S extends RuleState> extends RuleInstance<Ohl
 	public final void onEvent(OhlcvBar bar) {
 		GridPosition position = grid.positionOfEpochNanos(bar.startTime());
 		if (state == null || !state.tradingDay().equals(position.tradingDay())) {
-			dayValid = bar.startInstant()
-				.isBefore(position.blockStart(descriptor.earliestLevel(), descriptor.earliestBlock()));
+			dayValid = bar.startInstant().isBefore(earliestStart(position));
 			state = newState(position.tradingDay());
 		}
 		onBar(bar, position);
@@ -46,6 +46,11 @@ public abstract class BasicRule<O, S extends RuleState> extends RuleInstance<Ohl
 	@Override
 	public Listener<OhlcvBar> inputListener() {
 		return this::onEvent;
+	}
+
+	/** The time by which today's first bar must have started; the descriptor's block unless a rule moves it. */
+	protected Instant earliestStart(GridPosition position) {
+		return position.blockStart(descriptor.earliestLevel(), descriptor.earliestBlock());
 	}
 
 	/** Whether the rule started early enough today. */

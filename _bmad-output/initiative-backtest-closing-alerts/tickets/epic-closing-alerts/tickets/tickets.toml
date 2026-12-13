@@ -41,3 +41,14 @@ covers = ["R6"]
 after = [3]
 hitl = false
 risk = "low"
+
+[[entry]]
+id = 5
+type = "story"
+title = "Sweep window per weekday"
+description = "The sweep's capture and watch quarters are 3-3-3/3-3-4 (default), 3-3-2/3-3-3 or 3-3-1/3-3-2, picked per weekday in the backtest settings."
+verify = "A run with MONDAY set to 2-3 captures the range in 3-3-2 and checks 3-3-3 bars against it; the dialog shows 1-2, 2-3, 3-4 for each weekday."
+covers = ["R7"]
+after = [3]
+hitl = false
+risk = "medium"

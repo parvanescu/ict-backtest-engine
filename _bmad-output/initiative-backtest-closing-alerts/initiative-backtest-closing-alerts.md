@@ -28,6 +28,7 @@ R3: A closing strategy decides the outcome and is chosen by config; a new strate
 R4: The range-level strategy resolves an alert as `LEVEL_BROKEN` (price past the range edge the alert's side was drawn from: `L` for a `LOW` side, `H` for a `HIGH` side), `LEVEL_REACHED` (price past the opposite edge), or `WINDOW_ENDED` (the end time passes with neither, reporting the last price). The setup is then closed.
 R5: The backtest settings dialog has a closing step to pick the strategy and its parameters; the choice travels with the run request. Shown by a run started from the dialog.
 R6: A level can be given as points from the reference price instead of the range edge. Shown by a run where a 5-point level resolves an alert.
+R7: A backtest picks, for each weekday, which quarters of 3-3 the sweep uses: 3-4 (3-3-3 captured, 3-3-4 watched, the default), 2-3 or 1-2. Shown by a run where a day set to 2-3 judges 3-3-3 bars against the 3-3-2 range.
 
 ## Constraints
 

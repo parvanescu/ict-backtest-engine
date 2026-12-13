@@ -165,6 +165,20 @@ class BacktestRunServiceTest {
 	}
 
 	@Test
+	void aWindowForADayIsValidatedAndChangesWhatTheRuleJudges() throws Exception {
+		BacktestRunService service = service(provider(Map.of(MON, Scenarios.ALL.getFirst()), List.of()));
+		assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> service.start(
+				new BacktestConfig(SYMBOLS, List.of("SEQUENCE_RANGE_SWEEP"), null, Map.of("MONDAY", "9-9"))));
+
+		// 2-3 on Monday: the scenario starts at 3-3-2, too late to capture it, so the day cannot be judged
+		BacktestRun run = await(service, service.start(
+				new BacktestConfig(SYMBOLS, List.of("SEQUENCE_RANGE_SWEEP"), null, Map.of("MONDAY", "2-3"))).runId());
+
+		assertThat(sweepEvents(service.signals(run.runId(), MON).orElseThrow())).isEmpty();
+		assertThat(run.config().windows()).containsEntry("MONDAY", "2-3");
+	}
+
+	@Test
 	void theProviderDecidesWhichDaysExistAndEachSendsOnlyThose() throws Exception {
 		Scenario low = Scenarios.byId("low-sweep").orElseThrow();
 		Scenario high = Scenarios.byId("high-sweep").orElseThrow();

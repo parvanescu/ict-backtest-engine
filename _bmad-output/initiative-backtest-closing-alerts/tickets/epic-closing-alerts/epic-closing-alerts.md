@@ -3,7 +3,7 @@ id: 1
 type: epic
 title: "Closing alerts for backtest runs"
 parent: initiative-backtest-closing-alerts
-covers: [R1, R2, R3, R4, R5, R6]
+covers: [R1, R2, R3, R4, R5, R6, R7]
 sources: []
 companions: []
 after: []
@@ -29,6 +29,7 @@ R3 (parent R3): Strategies are pluggable by config through an interface and fact
 R4 (parent R4): The range-level strategy resolves as broken, reached or window ended.
 R5 (parent R5): The settings dialog has a closing step.
 R6 (parent R6): Levels can be points from the reference price.
+R7 (parent R7): The sweep's capture and watch quarters are picked per weekday.
 
 ## Done when
 

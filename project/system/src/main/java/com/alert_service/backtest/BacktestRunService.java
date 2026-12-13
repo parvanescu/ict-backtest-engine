@@ -31,6 +31,8 @@ import com.alert_service.rule.AggregateRuleFactory;
 import com.alert_service.rule.BasicRuleFactory;
 import com.alert_service.rule.RuleKey;
 import com.alert_service.rule.RuleResult;
+import com.alert_service.rule.WatchSchedule;
+import com.alert_service.rule.WatchScheduled;
 import com.alert_service.signal.Signal;
 import com.alert_service.timegrid.TimeGrid;
 
@@ -129,8 +131,9 @@ public class BacktestRunService implements AutoCloseable {
 		List<String> symbols = List.copyOf(new LinkedHashSet<>(config.symbols()));
 		List<String> rules = List.copyOf(new LinkedHashSet<>(config.rules()));
 
-		BacktestContext context = new BacktestContext(basicRules, aggregateRules, decoders);
-		Run run = new Run(UUID.randomUUID().toString(), new BacktestConfig(symbols, rules, config.closing()), context);
+		WatchSchedule schedule = WatchSchedule.of(config.windows());
+		BacktestContext context = new BacktestContext(scheduled(basicRules, schedule), scheduled(aggregateRules, schedule), decoders);
+		Run run = new Run(UUID.randomUUID().toString(), new BacktestConfig(symbols, rules, config.closing(), config.windows()), context);
 		try {
 			if (config.closing() != null) {
 				ClosingStrategyFactory factory = closing.get(config.closing().type());
@@ -150,6 +153,14 @@ public class BacktestRunService implements AutoCloseable {
 			throw ex;
 		}
 		return run;
+	}
+
+	/** The factories that follow a schedule, rebuilt for it; the others as they are. */
+	@SuppressWarnings("unchecked")
+	private static <F> List<F> scheduled(List<F> factories, WatchSchedule schedule) {
+		return factories.stream()
+			.map(f -> f instanceof WatchScheduled<?> aware ? (F) aware.withSchedule(schedule) : f)
+			.toList();
 	}
 
 	/** Asks a running run to stop after the current bars; returns false if it is not running. */
