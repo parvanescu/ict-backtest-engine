@@ -1,0 +1,6 @@
+[[epic]]
+id = 1
+slug = "epic-closing-alerts"
+title = "Closing alerts for backtest runs"
+description = "A backtest run resolves every sweep alert against range levels or the end of 3-4-1, with the strategy chosen in the settings dialog."
+covers = ["R1", "R2", "R3", "R4", "R5", "R6"]

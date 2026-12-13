@@ -1,0 +1,43 @@
+[[entry]]
+id = 1
+type = "story"
+title = "Closing core and sweep adapter"
+description = "Trackable setup, per-run open-alert book, closing strategy interface with factory, the range-level strategy, and the sweep rule publishing a setup per event."
+verify = "Unit tests: a LOW-side setup resolves LEVEL_BROKEN below L, LEVEL_REACHED above H, WINDOW_ENDED at 10:52:30 with the last price; a test strategy plugs in without changing the book."
+covers = ["R1", "R2", "R3", "R4"]
+after = []
+hitl = false
+risk = "high"
+
+[[entry]]
+id = 2
+type = "story"
+title = "Closing strategy in the run request and results"
+description = "BacktestConfig carries the strategy and parameters, the catalog lists strategies, and resolutions are recorded as signals of the day."
+verify = "POST /api/backtests with the range-level strategy against the simulator's history gives each day's alerts a resolution in GET .../days/{day}/signals."
+covers = ["R3", "R4"]
+after = [1]
+hitl = false
+risk = "medium"
+
+[[entry]]
+id = 3
+type = "story"
+title = "Closing step in the backtest settings dialog"
+description = "The dialog has a closing step to pick the strategy and parameters, and the day alerts show each resolution."
+verify = "In docker compose, start a backtest from the dialog and see a resolution for each alert in the day detail."
+covers = ["R5"]
+after = [2]
+hitl = false
+risk = "low"
+
+[[entry]]
+id = 4
+type = "story"
+title = "Levels as points from the reference price"
+description = "A level can be set as points from the reference price instead of the range edge, in the API and the dialog."
+verify = "A run with a 5-point level resolves an alert on the first bar 5 points past the reference price."
+covers = ["R6"]
+after = [3]
+hitl = false
+risk = "low"
