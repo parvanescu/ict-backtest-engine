@@ -1,4 +1,4 @@
-import { Alert, Button, Group, Loader, Modal, MultiSelect, NumberInput, Select, SegmentedControl, Stack, Tabs, TagsInput, Text } from '@mantine/core';
+import { Alert, Button, Chip, Group, Loader, Modal, MultiSelect, NumberInput, Select, Stack, Tabs, TagsInput, Text } from '@mantine/core';
 import { useEffect, useState } from 'react';
 import { fetchCatalog } from '../api/backtest';
 import type { BacktestCatalog, BacktestConfig } from '../api/types';
@@ -20,7 +20,7 @@ export function BacktestConfigModal({ opened, onClose, onApply }: Props) {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [symbols, setSymbols] = useState(DEFAULT_SYMBOLS);
   const [rules, setRules] = useState<string[]>([]);
-  const [windows, setWindows] = useState<Record<string, string>>({});
+  const [windows, setWindows] = useState<Record<string, string[]>>({});
   const [closing, setClosing] = useState<string | null>(null);
   const [brokenPoints, setBrokenPoints] = useState<number | string>('');
   const [reachedPoints, setReachedPoints] = useState<number | string>('');
@@ -118,20 +118,28 @@ export function BacktestConfigModal({ opened, onClose, onApply }: Props) {
           <Tabs.Panel value="windows" pt="sm">
             <Stack gap="xs">
               <Text size="xs" c="dimmed">
-                Per trading day of the week: the first quarter of 3-3 captures the range, the second is checked against it.
-                3-4 is 3-3-3 then 3-3-4; 2-3 is 3-3-2 then 3-3-3; 1-2 is 3-3-1 then 3-3-2.
+                Per trading day of the week, pick one or several: the first quarter of 3-3 captures the range, the second is
+                checked against it. 3-4 is 3-3-3 then 3-3-4; 2-3 is 3-3-2 then 3-3-3; 1-2 is 3-3-1 then 3-3-2. No pick skips
+                the day.
               </Text>
               {WEEKDAYS.map((day) => (
                 <Group key={day} justify="space-between">
                   <Text size="sm" w={100}>
                     {day.charAt(0) + day.slice(1).toLowerCase()}
                   </Text>
-                  <SegmentedControl
-                    size="xs"
-                    data={catalog?.windows ?? [DEFAULT_WINDOW]}
-                    value={windows[day] ?? DEFAULT_WINDOW}
-                    onChange={(label) => setWindows((current) => ({ ...current, [day]: label }))}
-                  />
+                  <Chip.Group
+                    multiple
+                    value={windows[day] ?? [DEFAULT_WINDOW]}
+                    onChange={(labels) => setWindows((current) => ({ ...current, [day]: labels }))}
+                  >
+                    <Group gap={6}>
+                      {(catalog?.windows ?? [DEFAULT_WINDOW]).map((label) => (
+                        <Chip key={label} value={label} size="xs">
+                          {label}
+                        </Chip>
+                      ))}
+                    </Group>
+                  </Chip.Group>
                 </Group>
               ))}
             </Stack>

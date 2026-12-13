@@ -168,14 +168,25 @@ class BacktestRunServiceTest {
 	void aWindowForADayIsValidatedAndChangesWhatTheRuleJudges() throws Exception {
 		BacktestRunService service = service(provider(Map.of(MON, Scenarios.ALL.getFirst()), List.of()));
 		assertThatExceptionOfType(IllegalArgumentException.class).isThrownBy(() -> service.start(
-				new BacktestConfig(SYMBOLS, List.of("SEQUENCE_RANGE_SWEEP"), null, Map.of("MONDAY", "9-9"))));
+				new BacktestConfig(SYMBOLS, List.of("SEQUENCE_RANGE_SWEEP"), null, Map.of("MONDAY", List.of("9-9")))));
 
 		// 2-3 on Monday: the scenario starts at 3-3-2, too late to capture it, so the day cannot be judged
 		BacktestRun run = await(service, service.start(
-				new BacktestConfig(SYMBOLS, List.of("SEQUENCE_RANGE_SWEEP"), null, Map.of("MONDAY", "2-3"))).runId());
+				new BacktestConfig(SYMBOLS, List.of("SEQUENCE_RANGE_SWEEP"), null, Map.of("MONDAY", List.of("2-3")))).runId());
 
 		assertThat(sweepEvents(service.signals(run.runId(), MON).orElseThrow())).isEmpty();
-		assertThat(run.config().windows()).containsEntry("MONDAY", "2-3");
+
+		// 3-4 and 2-3 together: the 3-4 lane judges the day, the 2-3 lane cannot; each signal carries its window
+		BacktestRun both = await(service, service.start(new BacktestConfig(SYMBOLS, List.of("SEQUENCE_RANGE_SWEEP"),
+				new BacktestConfig.Closing("RANGE_LEVELS", Map.of()), Map.of("MONDAY", List.of("2-3", "3-4")))).runId());
+		List<Signal> signals = service.signals(both.runId(), MON).orElseThrow();
+		assertThat(sweepEvents(signals)).isNotEmpty();
+		assertThat(signals).allSatisfy(s -> assertThat(s.evidence()).containsKey("window"));
+		assertThat(signals).filteredOn(s -> "RANGE_SWEEP_EVENT".equals(s.code()))
+			.allSatisfy(s -> assertThat(s.evidence()).containsEntry("window", "3-4"));
+		assertThat(signals).filteredOn(s -> "INVALID_WINDOW".equals(s.code()))
+			.allSatisfy(s -> assertThat(s.evidence()).containsEntry("window", "2-3"));
+		assertThat(run.config().windows()).containsEntry("MONDAY", List.of("2-3"));
 	}
 
 	@Test

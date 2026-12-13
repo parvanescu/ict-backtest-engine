@@ -8,7 +8,6 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 
@@ -67,7 +66,7 @@ class RangeBreakWatchTest {
 	@Test
 	void aScheduleMovesCaptureAndWatchEarlier() {
 		RangeBreakWatch early = new RangeBreakWatch(RuleKey.of("RANGE_BREAK_WATCH", "ES"), "ES", TimeGrid.cme(),
-				WatchSchedule.of(Map.of("MONDAY", "2-3")));
+				WatchSchedule.all(WatchSchedule.Window.of("2-3")));
 		List<RangeBreakEvent> seen = new ArrayList<>();
 		early.subscribe("test", seen::add);
 		// 3-3-2 is 13:22:30-13:45:00 UTC (captured), 3-3-3 is 13:45:00-14:07:30 UTC (watched)

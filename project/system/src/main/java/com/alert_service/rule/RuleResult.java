@@ -37,6 +37,13 @@ public record RuleResult(Kind kind, String rule, String ruleKey, String code, Gr
 		this(kind, rule, ruleKey, code, level, scope, eventTime, evidence, null);
 	}
 
+	/** The same result with one more evidence entry. */
+	public RuleResult with(String name, Object value) {
+		Map<String, Object> more = new java.util.LinkedHashMap<>(evidence);
+		more.put(name, value);
+		return new RuleResult(kind, rule, ruleKey, code, level, scope, eventTime, more, setup);
+	}
+
 	/** The same result with {@code setup} to follow. */
 	public RuleResult following(TrackedSetup setup) {
 		return new RuleResult(kind, rule, ruleKey, code, level, scope, eventTime, evidence, setup);

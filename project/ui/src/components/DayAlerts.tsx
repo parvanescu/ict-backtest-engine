@@ -1,7 +1,8 @@
-import { Alert, Code, Loader, Table, Text } from '@mantine/core';
+import { Alert, Badge, Code, Loader, Stack, Table, Text } from '@mantine/core';
 import { useEffect, useState } from 'react';
 import { fetchDaySignals } from '../api/backtest';
 import type { BacktestDay, Signal } from '../api/types';
+import { pairAlerts, type AlertPair } from '../lib/alertPairs';
 import { formatNyTime } from '../lib/time';
 import { COLORS } from '../theme';
 
@@ -60,33 +61,115 @@ export function DayAlerts({ runId, day }: { runId: string; day: BacktestDay }) {
       </Text>
     );
   }
+  const paired = pairAlerts(signals);
   return (
-    <Table withRowBorders={false} verticalSpacing={2} fz="xs">
+    <Stack gap="sm">
+      {paired.pairs.length > 0 && <PairTable pairs={paired.pairs} />}
+      <Table withRowBorders={false} verticalSpacing={2} fz="xs">
+        <Table.Thead>
+          <Table.Tr>
+            <Table.Th w={80}>NY time</Table.Th>
+            <Table.Th w={90}>Pair</Table.Th>
+            <Table.Th w={60}>Window</Table.Th>
+            <Table.Th>Code</Table.Th>
+            <Table.Th w={110}>Instrument</Table.Th>
+            <Table.Th>Evidence</Table.Th>
+          </Table.Tr>
+        </Table.Thead>
+        <Table.Tbody>
+          {paired.signals.map((signal) => {
+            const role = signal.id === undefined ? undefined : paired.roles.get(signal.id);
+            const color = role?.role === 'entry' ? COLORS.open : role ? outcomeColor(signal.code) : 'transparent';
+            return (
+              <Table.Tr key={signal.id} style={{ borderLeft: `3px solid ${color}`, background: role ? `${color}1f` : undefined }}>
+                <Table.Td ff="monospace" c={COLORS.muted}>
+                  {clock(signal.eventTime)}
+                </Table.Td>
+                <Table.Td>
+                  {role && (
+                    <Badge size="xs" variant="light" color={role.role === 'entry' ? 'blue' : outcomeBadge(signal.code)}>
+                      #{role.n} {role.role}
+                    </Badge>
+                  )}
+                </Table.Td>
+                <Table.Td ff="monospace">{String(signal.evidence?.window ?? '')}</Table.Td>
+                <Table.Td ff="monospace">{signal.code}</Table.Td>
+                <Table.Td>{signal.scope?.join(', ') ?? '—'}</Table.Td>
+                <Table.Td>
+                  {signal.evidence ? <Code fz="xs">{JSON.stringify(signal.evidence)}</Code> : null}
+                </Table.Td>
+              </Table.Tr>
+            );
+          })}
+        </Table.Tbody>
+      </Table>
+    </Stack>
+  );
+}
+
+const clock = (iso?: string): string => (iso ? formatNyTime(Date.parse(iso) / 1000) : '—');
+
+function outcomeColor(code?: string): string {
+  return code === 'LEVEL_BROKEN' ? COLORS.low : code === 'LEVEL_REACHED' ? COLORS.high : COLORS.muted;
+}
+
+function outcomeBadge(code?: string): string {
+  return code === 'LEVEL_BROKEN' ? 'red' : code === 'LEVEL_REACHED' ? 'teal' : 'gray';
+}
+
+/** One row per entry with how it ended, so a day reads as entry then closing. */
+function PairTable({ pairs }: { pairs: AlertPair[] }) {
+  return (
+    <Table withRowBorders={false} verticalSpacing={2} fz="xs" highlightOnHover>
       <Table.Thead>
         <Table.Tr>
-          <Table.Th w={80}>NY time</Table.Th>
-          <Table.Th w={80}>Kind</Table.Th>
-          <Table.Th>Code</Table.Th>
-          <Table.Th w={110}>Instrument</Table.Th>
-          <Table.Th w={90}>Level</Table.Th>
-          <Table.Th>Evidence</Table.Th>
+          <Table.Th w={40}>#</Table.Th>
+          <Table.Th w={60}>Window</Table.Th>
+          <Table.Th w={80}>Instrument</Table.Th>
+          <Table.Th>Entry</Table.Th>
+          <Table.Th>Closing</Table.Th>
+          <Table.Th w={80}>After</Table.Th>
         </Table.Tr>
       </Table.Thead>
       <Table.Tbody>
-        {signals.map((signal) => (
-          <Table.Tr key={signal.id}>
-            <Table.Td ff="monospace" c={COLORS.muted}>
-              {signal.eventTime ? formatNyTime(Date.parse(signal.eventTime) / 1000) : 'â€”'}
-            </Table.Td>
-            <Table.Td>{signal.kind}</Table.Td>
-            <Table.Td ff="monospace">{signal.code}</Table.Td>
-            <Table.Td>{signal.scope?.join(', ') ?? 'â€”'}</Table.Td>
-            <Table.Td>{signal.level ?? 'â€”'}</Table.Td>
-            <Table.Td>
-              {signal.evidence ? <Code fz="xs">{JSON.stringify(signal.evidence)}</Code> : null}
-            </Table.Td>
-          </Table.Tr>
-        ))}
+        {pairs.map(({ n, entry, closing }) => {
+          const reference = entry.evidence?.target as Record<string, unknown> | undefined;
+          const price = closing?.evidence?.referencePrice ?? reference?.low ?? reference?.high;
+          const seconds = closing?.eventTime && entry.eventTime ? (Date.parse(closing.eventTime) - Date.parse(entry.eventTime)) / 1000 : null;
+          return (
+            <Table.Tr key={n}>
+              <Table.Td>{n}</Table.Td>
+              <Table.Td ff="monospace">{String(entry.evidence?.window ?? '')}</Table.Td>
+              <Table.Td>{entry.scope?.join(', ')}</Table.Td>
+              <Table.Td>
+                <Badge size="xs" variant="light" color="blue" mr={6}>
+                  entry
+                </Badge>
+                {clock(entry.eventTime)}
+                {price !== undefined ? ` · price ${String(price)}` : ''}
+              </Table.Td>
+              <Table.Td>
+                {closing ? (
+                  <>
+                    <Badge size="xs" variant="light" color={outcomeBadge(closing.code)} mr={6}>
+                      {closing.code}
+                    </Badge>
+                    {clock(closing.eventTime)}
+                    {closing.evidence?.level !== undefined ? ` · ${String(closing.evidence.level)} ${String(closing.evidence.levelPrice)}` : ''}
+                    {closing.evidence?.price !== undefined ? ` · price ${String(closing.evidence.price)}` : ''}
+                  </>
+                ) : (
+                  <Text size="xs" c="dimmed">
+                    still open
+                  </Text>
+                )}
+              </Table.Td>
+              <Table.Td ff="monospace" c={COLORS.muted}>
+                {seconds === null ? '—' : `${Math.round(seconds)} s`}
+              </Table.Td>
+            </Table.Tr>
+          );
+        })}
       </Table.Tbody>
     </Table>
   );

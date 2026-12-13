@@ -2,14 +2,20 @@ package com.alert_service.rule;
 
 import java.time.DayOfWeek;
 import java.time.LocalDate;
+import java.util.Comparator;
 import java.util.EnumMap;
+import java.util.EnumSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
 
 /**
  * Which pair of consecutive 22.5-minute quarters of 3-3 a range watch uses on each weekday of the trading day: the
  * first quarter captures the range, the second is watched for breaks. {@code 3-4} (3-3-3 captured, 3-3-4 watched) is
- * the default; {@code 2-3} and {@code 1-2} move both quarters earlier. Framework-free.
+ * the default; {@code 2-3} and {@code 1-2} move both quarters earlier. Several windows can be used on one day: the
+ * backtest runs one lane per window ({@link #byWindow}). Framework-free.
  */
 public final class WatchSchedule {
 
@@ -58,24 +64,42 @@ public final class WatchSchedule {
 		this.windows.putAll(windows);
 	}
 
+	/** Every weekday uses {@code window}. */
+	public static WatchSchedule all(Window window) {
+		Map<DayOfWeek, Window> every = new EnumMap<>(DayOfWeek.class);
+		for (DayOfWeek day : DayOfWeek.values()) {
+			every.put(day, window);
+		}
+		return new WatchSchedule(every);
+	}
+
 	/**
-	 * @param labels weekday name (e.g. {@code MONDAY}) to window label (e.g. {@code 2-3}); missing days use the default
+	 * Groups the weekdays by the windows they use: window label to the weekdays that picked it. A weekday missing from
+	 * {@code windows} uses the default; one with an empty list is not judged at all.
+	 *
+	 * @param windows weekday name (e.g. {@code MONDAY}) to window labels (e.g. {@code 2-3})
 	 * @throws IllegalArgumentException for an unknown day or window
 	 */
-	public static WatchSchedule of(Map<String, String> labels) {
-		if (labels == null) {
-			return DEFAULT;
+	public static Map<Window, Set<DayOfWeek>> byWindow(Map<String, List<String>> windows) {
+		Map<DayOfWeek, List<String>> perDay = new EnumMap<>(DayOfWeek.class);
+		if (windows != null) {
+			windows.forEach((name, labels) -> {
+				try {
+					perDay.put(DayOfWeek.valueOf(name.toUpperCase(Locale.ROOT)), labels == null ? List.of() : labels);
+				}
+				catch (IllegalArgumentException ex) {
+					throw new IllegalArgumentException("Unknown weekday " + name);
+				}
+			});
 		}
-		Map<DayOfWeek, Window> parsed = new EnumMap<>(DayOfWeek.class);
-		labels.forEach((day, label) -> {
-			try {
-				parsed.put(DayOfWeek.valueOf(day.toUpperCase(Locale.ROOT)), Window.of(label));
+		Map<Window, Set<DayOfWeek>> lanes = new TreeMap<>(Comparator.comparingInt(Window::first));
+		for (DayOfWeek day : DayOfWeek.values()) {
+			List<String> labels = perDay.getOrDefault(day, List.of(DEFAULT_WINDOW.label()));
+			for (String label : labels) {
+				lanes.computeIfAbsent(Window.of(label), w -> EnumSet.noneOf(DayOfWeek.class)).add(day);
 			}
-			catch (IllegalArgumentException ex) {
-				throw new IllegalArgumentException("Invalid window for " + day + ": " + ex.getMessage());
-			}
-		});
-		return new WatchSchedule(parsed);
+		}
+		return lanes;
 	}
 
 	public Window windowOn(LocalDate tradingDay) {

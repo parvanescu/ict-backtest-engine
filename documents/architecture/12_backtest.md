@@ -56,7 +56,9 @@ Live aggregate rules own a queue and a thread (providers call them from several 
 
 ## Sweep window per weekday
 
-The sweep captures a range in one quarter of 3-3 and watches the next. Default `3-4`: 3-3-3 captured, 3-3-4 watched. `2-3` is 3-3-2 then 3-3-3, `1-2` is 3-3-1 then 3-3-2. The run request's `windows` maps a weekday of the trading day (`MONDAY`...) to one of them; a missing day uses `3-4`, and the catalog lists the choices. `WatchSchedule` (framework-free) holds the choice; the factories that implement `WatchScheduled` are rebuilt with it for the run, so live rules keep `3-4`. The late-start check follows the day's capture quarter (the first bar must start before it), and a followed alert ends at the end of the quarter after the watched one.
+The sweep captures a range in one quarter of 3-3 and watches the next. Default `3-4`: 3-3-3 captured, 3-3-4 watched. `2-3` is 3-3-2 then 3-3-3, `1-2` is 3-3-1 then 3-3-2. The run request's `windows` maps a weekday of the trading day (`MONDAY`...) to a list of them: one or several per day. A missing day uses `3-4`, an empty list skips the day, and the catalog lists the choices. `WatchSchedule` (framework-free) groups the weekdays by window; the run builds **one lane per window**, each a private context (own rules, own open-alert book) fed the same bars, and keeps only the results of the weekdays that picked that window. Factories that implement `WatchScheduled` are rebuilt with the lane's schedule, so live rules keep `3-4`. Every signal of a run carries its `window` in the evidence. The late-start check follows the day's capture quarter (the first bar must start before it), and a followed alert ends at the end of the quarter after the watched one.
+
+In the day detail, a closing report is matched to its entry by window, instrument and the closing's `referenceTime` (the entry's time). The detail shows one row per entry with how it ended, and tints the entry and closing rows of a pair with the same number (`#1 entry`, `#1 closing`).
 
 ## Closing alerts
 
@@ -72,7 +74,7 @@ A run can follow its alerts after they fire. The request's optional `closing` is
 | Call | Use |
 |------|-----|
 | `GET /api/backtests/catalog` | `{available, rules:[{type, minSymbols}], closing:[{type, description}], windows:["1-2","2-3","3-4"]}` for the settings dialog |
-| `POST /api/backtests` | Start a run with `{symbols, rules, closing?, windows?}` |
+| `POST /api/backtests` | Start a run with `{symbols, rules, closing?, windows?}` (`windows`: weekday to a list of windows) |
 | `GET /api/backtests`, `GET /api/backtests/{runId}` | List runs; one run with its day rows so far (use it to catch up after subscribing) |
 | `DELETE /api/backtests/{runId}` | Cancel |
 | `GET /api/backtests/{runId}/days/{day}/signals` | The alerts of a day, for the detail row |
