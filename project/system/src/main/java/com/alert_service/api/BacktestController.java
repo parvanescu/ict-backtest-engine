@@ -37,13 +37,15 @@ public class BacktestController {
 		this.runs = runs;
 	}
 
-	public record Catalog(boolean available, List<RuleInfo> rules) {
+	public record Catalog(boolean available, List<RuleInfo> rules, List<BacktestRunService.ClosingInfo> closing,
+			List<String> windows) {
 	}
 
 	/** The rule types that can be picked, and whether a history service is configured. */
 	@GetMapping("/catalog")
 	public Catalog catalog() {
-		return new Catalog(runs.available(), runs.rules());
+		return new Catalog(runs.available(), runs.rules(), runs.closingStrategies(),
+				List.of("1-2", "2-3", "3-4"));
 	}
 
 	@PostMapping(consumes = "application/json")

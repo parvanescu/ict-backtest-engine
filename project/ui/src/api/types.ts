@@ -80,9 +80,18 @@ export interface BacktestDay {
   error?: string;
 }
 
+export interface BacktestClosing {
+  type: string;
+  params: Record<string, number>;
+}
+
 export interface BacktestConfig {
   symbols: string[];
   rules: string[];
+  /** How fired alerts are followed; absent to leave them as they are. */
+  closing?: BacktestClosing;
+  /** Weekday name (MONDAY...) to the quarters its range watch uses (one or several); a missing day uses 3-4, an empty list skips it. */
+  windows?: Record<string, string[]>;
 }
 
 export interface BacktestRun {
@@ -106,4 +115,7 @@ export interface BacktestEvent {
 export interface BacktestCatalog {
   available: boolean;
   rules: { type: string; minSymbols: number }[];
+  closing: { type: string; description: string }[];
+  /** Window labels a day can use, e.g. 1-2, 2-3, 3-4. */
+  windows: string[];
 }

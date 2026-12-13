@@ -122,6 +122,10 @@ The watch in 3-3-4 runs on 1-second bars, the only bar size the service receives
 
 How the service implements this rule: [[06_sequence_range_sweep_design]].
 
+## Other quarters of 3-3 (backtest)
+
+A backtest can move capture and watch one or two quarters earlier for a weekday: 3-3-2 captured and 3-3-3 watched, or 3-3-1 and 3-3-2. Everything else is the same; the window is set per day of the week ([[12_backtest]]).
+
 ## Possible extension: other intervals
 
 The same sequence (range of one quarter, then a sweep check in the next one) might also be used at **lower intervals**, from the 90-min level down to roughly the 5-min level. This is only a note; it is not designed or decided.
@@ -148,6 +152,6 @@ Things to settle if this is pursued:
 - The trigger is only the break of an extremity by `X`. `X`'s own price is not compared with its own mean, and `X` gets no event for this trigger.
 - The event carries the side that was broken (`LOW` or `HIGH`) as a fact, and no direction or recommendation.
 - "Same second": the 1s bar with the same start time as `X`'s breaking bar. If an instrument has no bar in that second (no trades), its latest known bar is used (alternative: it does not qualify).
-- The event carries no entry price; it states the second and the evidence. Should it include a price reference?
+- The event carries no price reference of its own. In a backtest, the target's bar low or high of the check second is used as the reference price to follow the event ([[12_backtest]], Closing alerts).
 - Repeated events: a target can qualify again at a later trigger. Currently assumed: **one event per target instrument per day** (the first time it qualifies). Alternative: allow repeats.
 - Instruments breaking in both directions at different seconds: each trigger is evaluated on its own.

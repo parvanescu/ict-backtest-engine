@@ -12,6 +12,7 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 
 import com.alert_service.rule.RuleKey;
+import com.alert_service.rule.WatchSchedule;
 import com.alert_service.rule.basic.rangebreak.RangeBreakEvent.BarPositioned;
 import com.alert_service.rule.basic.rangebreak.RangeBreakEvent.RangeCaptured;
 import com.alert_service.rule.basic.rangebreak.RangeBreakEvent.RangeUnavailable;
@@ -60,6 +61,25 @@ class RangeBreakWatchTest {
 				new BarPositioned("ES", DAY, Instant.parse("2026-10-12T14:09:00Z"), new BigDecimal("6028.00"),
 						new BigDecimal("6025.75"), false, true),
 				new WindowClosed("ES", DAY, Instant.parse("2026-10-12T14:30:00Z")));
+	}
+
+	@Test
+	void aScheduleMovesCaptureAndWatchEarlier() {
+		RangeBreakWatch early = new RangeBreakWatch(RuleKey.of("RANGE_BREAK_WATCH", "ES"), "ES", TimeGrid.cme(),
+				WatchSchedule.all(WatchSchedule.Window.of("2-3")));
+		List<RangeBreakEvent> seen = new ArrayList<>();
+		early.subscribe("test", seen::add);
+		// 3-3-2 is 13:22:30-13:45:00 UTC (captured), 3-3-3 is 13:45:00-14:07:30 UTC (watched)
+		early.onEvent(bar("ES", "2026-10-12T13:00:00Z", "6020", "6019"));
+		early.onEvent(bar("ES", "2026-10-12T13:30:00Z", "6032.00", "6026.00"));
+		early.onEvent(bar("ES", "2026-10-12T13:46:00Z", "6033.00", "6030.00"));
+		early.onEvent(bar("ES", "2026-10-12T14:07:30Z", "6030", "6030"));
+
+		assertThat(seen).hasSize(3);
+		assertThat(seen.get(0)).isInstanceOf(RangeCaptured.class);
+		assertThat(seen.get(1)).isEqualTo(new BarPositioned("ES", DAY, Instant.parse("2026-10-12T13:46:00Z"),
+				new BigDecimal("6033.00"), new BigDecimal("6030.00"), true, false));
+		assertThat(seen.get(2)).isInstanceOf(WindowClosed.class);
 	}
 
 	@Test

@@ -1,5 +1,6 @@
 package com.alert_service.backtest;
 
+import java.time.DayOfWeek;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -10,6 +11,8 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.function.Consumer;
 import java.util.UUID;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
@@ -18,16 +21,21 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.stream.Collectors;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
+import com.alert_service.closing.ClosingStrategyFactory;
+import com.alert_service.closing.OpenAlertBook;
 import com.alert_service.marketdata.MarketDataDecoder;
 import com.alert_service.rule.AggregateRuleFactory;
 import com.alert_service.rule.BasicRuleFactory;
 import com.alert_service.rule.RuleKey;
 import com.alert_service.rule.RuleResult;
+import com.alert_service.rule.WatchSchedule;
+import com.alert_service.rule.WatchScheduled;
 import com.alert_service.signal.Signal;
 import com.alert_service.timegrid.TimeGrid;
 
@@ -50,9 +58,14 @@ public class BacktestRunService implements AutoCloseable {
 	public record RuleInfo(String type, int minSymbols) {
 	}
 
+	/** A closing strategy a user can pick. */
+	public record ClosingInfo(String type, String description) {
+	}
+
 	private final List<BasicRuleFactory> basicRules;
 	private final List<AggregateRuleFactory> aggregateRules;
 	private final List<MarketDataDecoder<?>> decoders;
+	private final Map<String, ClosingStrategyFactory> closing;
 	private final BacktestAdapter adapter;
 	private final BacktestResultStore store;
 	private final BacktestPublisher publisher;
@@ -61,11 +74,12 @@ public class BacktestRunService implements AutoCloseable {
 	private final ExecutorService fetches = Executors.newVirtualThreadPerTaskExecutor();
 
 	public BacktestRunService(List<BasicRuleFactory> basicRules, List<AggregateRuleFactory> aggregateRules,
-			List<MarketDataDecoder<?>> decoders, BacktestAdapter adapter, BacktestResultStore store,
+			List<MarketDataDecoder<?>> decoders, List<ClosingStrategyFactory> closing, BacktestAdapter adapter, BacktestResultStore store,
 			BacktestPublisher publisher, TimeGrid grid) {
 		this.basicRules = basicRules;
 		this.aggregateRules = aggregateRules;
 		this.decoders = decoders;
+		this.closing = closing.stream().collect(Collectors.toUnmodifiableMap(ClosingStrategyFactory::type, f -> f));
 		this.adapter = adapter;
 		this.store = store;
 		this.publisher = publisher;
@@ -81,6 +95,14 @@ public class BacktestRunService implements AutoCloseable {
 		return aggregateRules.stream()
 			.map(f -> new RuleInfo(f.descriptor().type(), f.descriptor().minSymbols()))
 			.sorted(Comparator.comparing(RuleInfo::type))
+			.toList();
+	}
+
+	/** The closing strategies that can be picked. */
+	public List<ClosingInfo> closingStrategies() {
+		return closing.values().stream()
+			.map(f -> new ClosingInfo(f.type(), f.description()))
+			.sorted(Comparator.comparing(ClosingInfo::type))
 			.toList();
 	}
 
@@ -112,19 +134,45 @@ public class BacktestRunService implements AutoCloseable {
 		List<String> symbols = List.copyOf(new LinkedHashSet<>(config.symbols()));
 		List<String> rules = List.copyOf(new LinkedHashSet<>(config.rules()));
 
-		BacktestContext context = new BacktestContext(basicRules, aggregateRules, decoders);
-		Run run = new Run(UUID.randomUUID().toString(), new BacktestConfig(symbols, rules), context);
+		Map<WatchSchedule.Window, Set<DayOfWeek>> byWindow = WatchSchedule.byWindow(config.windows());
+		ClosingStrategyFactory closingFactory = null;
+		if (config.closing() != null) {
+			closingFactory = closing.get(config.closing().type());
+			if (closingFactory == null) {
+				throw new IllegalArgumentException(
+						"Unknown closing strategy " + config.closing().type() + ", known: " + closing.keySet());
+			}
+		}
+		Run run = new Run(UUID.randomUUID().toString(),
+				new BacktestConfig(symbols, rules, config.closing(), config.windows()));
 		try {
-			for (String type : rules) {
-				RuleKey key = context.registry().keyFor(type, symbols);
-				context.attach(key, run::onResult);
+			for (var window : byWindow.entrySet()) {
+				WatchSchedule schedule = WatchSchedule.all(window.getKey());
+				BacktestContext context = new BacktestContext(scheduled(basicRules, schedule),
+						scheduled(aggregateRules, schedule), decoders);
+				run.lanes.add(new Lane(window.getKey().label(), window.getValue(), context));
+				Consumer<RuleResult> sink = run.laneSink(run.lanes.getLast(), grid);
+				if (closingFactory != null) {
+					context.follow(new OpenAlertBook(closingFactory.create(config.closing().params())), sink);
+				}
+				for (String type : rules) {
+					context.attach(context.registry().keyFor(type, symbols), sink);
+				}
 			}
 		}
 		catch (RuntimeException ex) {
-			context.close();
+			run.close();
 			throw ex;
 		}
 		return run;
+	}
+
+	/** The factories that follow a schedule, rebuilt for it; the others as they are. */
+	@SuppressWarnings("unchecked")
+	private static <F> List<F> scheduled(List<F> factories, WatchSchedule schedule) {
+		return factories.stream()
+			.map(f -> f instanceof WatchScheduled<?> aware ? (F) aware.withSchedule(schedule) : f)
+			.toList();
 	}
 
 	/** Asks a running run to stop after the current bars; returns false if it is not running. */
@@ -152,7 +200,7 @@ public class BacktestRunService implements AutoCloseable {
 	private void execute(Run run) {
 		RunStatus status = RunStatus.DONE;
 		String error = null;
-		try (BacktestContext context = run.context) {
+		try (run) {
 			DayAligner aligner = new DayAligner(adapter, grid, run.initial.config().symbols(), fetches);
 			CompletableFuture<Optional<DayBatch>> next = fetchNext(aligner);
 			while (true) {
@@ -211,13 +259,14 @@ public class BacktestRunService implements AutoCloseable {
 		run.startDay();
 		long started = System.nanoTime();
 		try {
-			run.context.feed(batch, run.cancelled::get);
+			run.feed(batch);
 		}
 		catch (RuntimeException ex) {
 			log.warn("Backtest {} day {} failed: {}", run.id, day, ex.getMessage());
 			record(run, DayResult.failed(day, bars, missing, ex.getMessage()), run.daySignals);
 			return;
 		}
+		run.endDay();
 		long millis = Duration.ofNanos(System.nanoTime() - started).toMillis();
 		DayStatus status = run.cancelled.get() ? DayStatus.CANCELLED : DayStatus.DONE;
 		record(run, new DayResult(day, status, bars, run.daySignals.size(), run.dayReports,
@@ -244,11 +293,15 @@ public class BacktestRunService implements AutoCloseable {
 		fetches.shutdownNow();
 	}
 
+	/** One window of a run: its own rules, on the weekdays that picked it. */
+	private record Lane(String window, Set<DayOfWeek> days, BacktestContext context) {
+	}
+
 	/** One run. The signal fields are only touched by the run thread, which is the one the rules run on. */
-	private static final class Run {
+	private static final class Run implements AutoCloseable {
 
 		private final String id;
-		private final BacktestContext context;
+		private final List<Lane> lanes = new ArrayList<>();
 		private final BacktestRun initial;
 		private final AtomicBoolean cancelled = new AtomicBoolean();
 		private long nextSignalId = 1;
@@ -257,9 +310,8 @@ public class BacktestRunService implements AutoCloseable {
 		private int dayReports;
 		private String dayFirst;
 
-		private Run(String id, BacktestConfig config, BacktestContext context) {
+		private Run(String id, BacktestConfig config) {
 			this.id = id;
-			this.context = context;
 			this.initial = new BacktestRun(id, config, RunStatus.RUNNING, Instant.now(), null, null, List.of());
 		}
 
@@ -268,6 +320,33 @@ public class BacktestRunService implements AutoCloseable {
 			dayByRule = new LinkedHashMap<>();
 			dayReports = 0;
 			dayFirst = null;
+		}
+
+		/** The lane's results: only those of days the lane was picked for, tagged with its window, then followed. */
+		private Consumer<RuleResult> laneSink(Lane lane, TimeGrid grid) {
+			return result -> {
+				if (!lane.days.contains(grid.position(result.eventTime()).tradingDay().getDayOfWeek())) {
+					return;
+				}
+				RuleResult tagged = result.with("window", lane.window);
+				lane.context.track(tagged);
+				onResult(tagged);
+			};
+		}
+
+		private void feed(DayBatch batch) {
+			for (Lane lane : lanes) {
+				lane.context.feed(batch, cancelled::get);
+			}
+		}
+
+		private void endDay() {
+			lanes.forEach(lane -> lane.context.endDay());
+		}
+
+		@Override
+		public void close() {
+			lanes.forEach(lane -> lane.context.close());
 		}
 
 		private void onResult(RuleResult result) {

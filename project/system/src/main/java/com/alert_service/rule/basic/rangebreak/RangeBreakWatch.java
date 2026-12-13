@@ -1,6 +1,7 @@
 package com.alert_service.rule.basic.rangebreak;
 
 import java.math.BigDecimal;
+import java.time.Instant;
 import java.time.LocalDate;
 
 import com.alert_service.marketdata.DataRequirement;
@@ -9,6 +10,7 @@ import com.alert_service.marketdata.OhlcvBar;
 import com.alert_service.rule.BasicRule;
 import com.alert_service.rule.BasicRuleDescriptor;
 import com.alert_service.rule.RuleKey;
+import com.alert_service.rule.WatchSchedule;
 import com.alert_service.rule.basic.rangebreak.RangeBreakEvent.BarPositioned;
 import com.alert_service.rule.basic.rangebreak.RangeBreakEvent.RangeCaptured;
 import com.alert_service.rule.basic.rangebreak.RangeBreakEvent.RangeUnavailable;
@@ -20,8 +22,9 @@ import com.alert_service.timegrid.GridPosition;
 import com.alert_service.timegrid.TimeGrid;
 
 /**
- * For one instrument: captures the high, low and mean of the range block (3-3-3, L3 block 42) and reports the
- * position of every bar of the watch block (3-3-4, L3 block 43) against them.
+ * For one instrument: captures the high, low and mean of the range block (3-3-3, L3 block 42, by default) and
+ * reports the position of every bar of the watch block (3-3-4, L3 block 43) against them. A {@link WatchSchedule}
+ * can move both blocks earlier per weekday.
  */
 public final class RangeBreakWatch extends BasicRule<RangeBreakEvent, RangeBreakWatchState> {
 
@@ -34,8 +37,20 @@ public final class RangeBreakWatch extends BasicRule<RangeBreakEvent, RangeBreak
 
 	private static final BigDecimal TWO = BigDecimal.valueOf(2);
 
+	private final WatchSchedule schedule;
+
 	public RangeBreakWatch(RuleKey key, String symbol, TimeGrid grid) {
+		this(key, symbol, grid, WatchSchedule.DEFAULT);
+	}
+
+	public RangeBreakWatch(RuleKey key, String symbol, TimeGrid grid, WatchSchedule schedule) {
 		super(DESCRIPTOR, key, symbol, grid);
+		this.schedule = schedule;
+	}
+
+	@Override
+	protected Instant earliestStart(GridPosition position) {
+		return position.blockStart(LEVEL, schedule.windowOn(position.tradingDay()).captureBlock());
 	}
 
 	@Override
@@ -46,23 +61,25 @@ public final class RangeBreakWatch extends BasicRule<RangeBreakEvent, RangeBreak
 	@Override
 	protected void onBar(OhlcvBar bar, GridPosition position) {
 		int block = position.block(LEVEL);
-		if (state.phase == Phase.DONE || block < RANGE_BLOCK) {
+		int rangeBlock = schedule.windowOn(state.tradingDay).captureBlock();
+		int watchBlock = schedule.windowOn(state.tradingDay).watchBlock();
+		if (state.phase == Phase.DONE || block < rangeBlock) {
 			return;
 		}
 		if (!dayValid()) {
-			if (block >= WATCH_BLOCK) {
+			if (block >= watchBlock) {
 				unavailable(bar, Reason.LATE_START);
 			}
 			return;
 		}
-		if (block == RANGE_BLOCK) {
+		if (block == rangeBlock) {
 			capture(bar);
 			return;
 		}
 		if (state.phase != Phase.WATCHING && !freeze(bar)) {
 			return;
 		}
-		if (block == WATCH_BLOCK) {
+		if (block == watchBlock) {
 			position(bar);
 		}
 		else {

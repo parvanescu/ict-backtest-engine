@@ -5,6 +5,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
+import com.alert_service.closing.TrackedSetup;
 import com.alert_service.timegrid.GridLevel;
 
 /**
@@ -15,9 +16,10 @@ import com.alert_service.timegrid.GridLevel;
  *                  {@code INVALID_WINDOW}
  * @param eventTime bar time (UTC) that produced it
  * @param evidence  the numbers behind it
+ * @param setup     optional: lets the alert be followed after it fired (never part of a signal); null for most results
  */
 public record RuleResult(Kind kind, String rule, String ruleKey, String code, GridLevel level, List<String> scope,
-		Instant eventTime, Map<String, Object> evidence) {
+		Instant eventTime, Map<String, Object> evidence, TrackedSetup setup) {
 
 	public enum Kind {
 		REPORT, STATUS
@@ -28,6 +30,23 @@ public record RuleResult(Kind kind, String rule, String ruleKey, String code, Gr
 		Objects.requireNonNull(eventTime, "eventTime");
 		scope = List.copyOf(scope);
 		evidence = Map.copyOf(evidence);
+	}
+
+	public RuleResult(Kind kind, String rule, String ruleKey, String code, GridLevel level, List<String> scope,
+			Instant eventTime, Map<String, Object> evidence) {
+		this(kind, rule, ruleKey, code, level, scope, eventTime, evidence, null);
+	}
+
+	/** The same result with one more evidence entry. */
+	public RuleResult with(String name, Object value) {
+		Map<String, Object> more = new java.util.LinkedHashMap<>(evidence);
+		more.put(name, value);
+		return new RuleResult(kind, rule, ruleKey, code, level, scope, eventTime, more, setup);
+	}
+
+	/** The same result with {@code setup} to follow. */
+	public RuleResult following(TrackedSetup setup) {
+		return new RuleResult(kind, rule, ruleKey, code, level, scope, eventTime, evidence, setup);
 	}
 
 	public static RuleResult report(RuleKey key, String code, GridLevel level, List<String> scope, Instant eventTime,
